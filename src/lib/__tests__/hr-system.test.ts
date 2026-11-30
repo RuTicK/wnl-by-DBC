@@ -916,22 +916,25 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
       const sampleUser = {
         ...INITIAL_USERS[0],
         avatarUrl: 'https://lh3.googleusercontent.com/a/test-avatar',
+        managedDepartments: ['Marketing&BD', 'Consult'],
       };
       const mappedUser = rowToUser(userToRow(sampleUser).map(String));
       expect(mappedUser.id).toBe(sampleUser.id);
       expect(mappedUser.englishName).toBe(sampleUser.englishName);
       expect(mappedUser.startDate).toBe(sampleUser.startDate);
       expect(mappedUser.avatarUrl).toBe(sampleUser.avatarUrl);
+      expect(mappedUser.managedDepartments).toEqual(['Marketing&BD', 'Consult']);
 
       const appSheetUser = appSheetRowToUser(userToAppSheetRow(sampleUser));
       expect(appSheetUser.avatarUrl).toBe(sampleUser.avatarUrl);
+      expect(appSheetUser.managedDepartments).toEqual(['Marketing&BD', 'Consult']);
 
       const storageContent = fs.readFileSync(
         path.resolve(__dirname, '../storage.ts'),
         'utf-8'
       );
-      // Verify open-ended ranges including column O (avatarUrl) without 500/1000/5000 row caps
-      expect(storageContent).toContain("'Users!A1:O'");
+      // Verify open-ended ranges including column P (managedDepartments) without 500/1000/5000 row caps
+      expect(storageContent).toContain("'Users!A1:P'");
       expect(storageContent).toContain("'LeaveRequests!A1:V'");
       expect(storageContent).toContain("'Attendance!A1:I'");
       expect(storageContent).not.toContain('A2:O1000');

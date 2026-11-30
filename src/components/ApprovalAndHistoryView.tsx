@@ -14,10 +14,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  canActorManageDepartment,
   checkApprovalPermission,
   checkRejectionPermission,
   DURATION_TYPE_META,
   formatThaiDate,
+  getManagedDepartmentsForUser,
   LEAVE_TYPE_META,
   STATUS_META,
 } from '@/lib/leave-utils';
@@ -63,26 +65,9 @@ export default function ApprovalAndHistoryView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewAttachment]);
 
-  // รายการที่รอให้ผู้ใช้งานคนนี้กดอนุมัติตามสายบังคับบัญชา (แยกตามสายบังคับบัญชาแผนก)
+  // รายการที่รอให้ผู้ใช้งานคนนี้กดอนุมัติตามสายบังคับบัญชา (รองรับทั้งแผนกหลักและแผนกที่รักษาการ/ดูแลเพิ่มเติม)
   const actionQueueLeaves = useMemo(() => {
-    return leaves.filter((l) => {
-      if (currentUser.role === 'manager') {
-        const userDept = (currentUser.department || '').trim().toLowerCase();
-        const leaveDept = (l.department || '').trim().toLowerCase();
-        if (!userDept || !leaveDept || userDept !== leaveDept) return false;
-      }
-      if (currentUser.role === 'c_level' && l.status === 'pending_manager') {
-        const userDept = (currentUser.department || '').trim().toLowerCase();
-        const leaveDept = (l.department || '').trim().toLowerCase();
-        const isGeneralExecutive =
-          !userDept ||
-          userDept === 'executive (c-level)' ||
-          userDept === 'executive' ||
-          userDept === 'ผู้บริหาร (c-level)';
-        if (!isGeneralExecutive && userDept !== leaveDept) return false;
-      }
-      return checkApprovalPermission(l, currentUser).allowed;
-    });
+    return leaves.filter((l) => checkApprovalPermission(l, currentUser).allowed);
   }, [leaves, currentUser]);
 
   const myLeaves = useMemo(() => {
@@ -96,6 +81,13 @@ export default function ApprovalAndHistoryView({
       currentUser.role === 'c_level'
     ) {
       return leaves;
+    }
+    if (currentUser.role === 'manager') {
+      return leaves.filter(
+        (l) =>
+          canActorManageDepartment(currentUser, l.department) ||
+          l.userId === currentUser.id
+      );
     }
     const userDept = (currentUser.department || '').trim().toLowerCase();
     return leaves.filter((l) => {
@@ -131,12 +123,11 @@ export default function ApprovalAndHistoryView({
       action !== 'cancel' &&
       targetLeave
     ) {
-      const userDept = (currentUser.department || '').trim().toLowerCase();
-      const leaveDept = (targetLeave.department || '').trim().toLowerCase();
-      if (!userDept || !leaveDept || userDept !== leaveDept) {
+      if (!canActorManageDepartment(currentUser, targetLeave.department)) {
+        const managedList = getManagedDepartmentsForUser(currentUser);
         setFeedback({
           type: 'error',
-          message: `หัวหน้าแผนก ${currentUser.department} ไม่มีสิทธิ์ดำเนินการกับใบลาของแผนกอื่น (${targetLeave.department})`,
+          message: `หัวหน้าแผนก (${managedList.join(', ') || currentUser.department}) ไม่มีสิทธิ์ดำเนินการกับใบลาของแผนกอื่น (${targetLeave.department})`,
         });
         return;
       }

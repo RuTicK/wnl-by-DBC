@@ -175,27 +175,12 @@ export default function HomePage() {
     setActiveTab('OFFICE');
   };
 
-  // จำนวนใบลาที่รอให้คนนี้กดอนุมัติจริงตามสาย 4 บทบาท (แยกตามสายบังคับบัญชาแผนก)
+  // จำนวนใบลาที่รอให้คนนี้กดอนุมัติจริงตามสาย 4 บทบาท (รองรับทั้งแผนกหลักและแผนกที่รักษาการ/ดูแลเพิ่มเติม)
   const pendingApprovalCount = useMemo(() => {
     if (!systemData || !currentUser || currentUser.role === 'employee') return 0;
-    return systemData.leaves.filter((l) => {
-      if (currentUser.role === 'manager') {
-        const userDept = (currentUser.department || '').trim().toLowerCase();
-        const leaveDept = (l.department || '').trim().toLowerCase();
-        if (!userDept || !leaveDept || userDept !== leaveDept) return false;
-      }
-      if (currentUser.role === 'c_level' && l.status === 'pending_manager') {
-        const userDept = (currentUser.department || '').trim().toLowerCase();
-        const leaveDept = (l.department || '').trim().toLowerCase();
-        const isGeneralExecutive =
-          !userDept ||
-          userDept === 'executive (c-level)' ||
-          userDept === 'executive' ||
-          userDept === 'ผู้บริหาร (c-level)';
-        if (!isGeneralExecutive && userDept !== leaveDept) return false;
-      }
-      return checkApprovalPermission(l, currentUser).allowed;
-    }).length;
+    return systemData.leaves.filter(
+      (l) => checkApprovalPermission(l, currentUser).allowed
+    ).length;
   }, [systemData, currentUser]);
 
   const todayStr = useMemo(() => {
@@ -370,6 +355,7 @@ export default function HomePage() {
     position?: string;
     startDate?: string;
     cLevelApproverId?: string;
+    managedDepartments?: string[];
     quotas?: {
       sick?: number;
       personal?: number;

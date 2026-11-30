@@ -1279,10 +1279,84 @@ export function calculateUserQuotaSummary(
   };
 }
 
+const GENERAL_EXECUTIVE_DEPARTMENTS = new Set([
+  'executive (c-level)',
+  'executive',
+  'ผู้บริหาร (c-level)',
+  'executive (admin)',
+]);
+
+export function isGeneralExecutiveDepartment(
+  department?: string | null
+): boolean {
+  const clean = (department || '').trim().toLowerCase();
+  return !clean || GENERAL_EXECUTIVE_DEPARTMENTS.has(clean);
+}
+
+/**
+ * แปลงและจัดระเบียบรายชื่อแผนกที่ดูแล/รักษาการแทน (รองรับทั้ง string คั่นด้วยคอมมา และ array)
+ */
+export function parseManagedDepartments(
+  raw?: string | string[] | null
+): string[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,;\n]/)
+      : [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    const clean = String(item ?? '').trim();
+    if (!clean || isGeneralExecutiveDepartment(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
+/**
+ * คืนค่ารายชื่อแผนกทั้งหมดที่ผู้ใช้งาน (Manager / C-Level) มีสิทธิ์ดูแลและอนุมัติใบลาขั้นที่ 1 แทนหัวหน้าแผนกได้
+ * - รวมแผนกหลักของตนเอง (ยกเว้นชื่อแผนกผู้บริหารภาพรวม เช่น Executive (C-Level))
+ * - รวมแผนกเพิ่มเติมที่ตั้งค่าไว้ใน managedDepartments (เช่น CEO รักษาการแผนก Marketing&BD, Consult ฯลฯ)
+ */
+export function getManagedDepartmentsForUser(
+  actor: Pick<SafeUser, 'role' | 'department' | 'managedDepartments'>
+): string[] {
+  if (actor.role !== 'manager' && actor.role !== 'c_level') {
+    return [];
+  }
+  const combined: string[] = [];
+  const primaryDept = (actor.department || '').trim();
+  if (primaryDept && !isGeneralExecutiveDepartment(primaryDept)) {
+    combined.push(primaryDept);
+  }
+  if (Array.isArray(actor.managedDepartments)) {
+    combined.push(...actor.managedDepartments);
+  }
+  return parseManagedDepartments(combined);
+}
+
+/**
+ * ตรวจสอบว่าผู้ใช้งานมีสิทธิ์ดูแล/อนุมัติขั้นที่ 1 แทนหัวหน้าแผนกของแผนกที่ระบุหรือไม่
+ */
+export function canActorManageDepartment(
+  actor: Pick<SafeUser, 'role' | 'department' | 'managedDepartments'>,
+  targetDepartment?: string | null
+): boolean {
+  const target = (targetDepartment || '').trim().toLowerCase();
+  if (!target) return false;
+  return getManagedDepartmentsForUser(actor).some(
+    (dept) => dept.toLowerCase() === target
+  );
+}
+
 /**
  * กรองและซ่อนข้อมูลใบลาตามบทบาทของผู้ใช้งาน (PDPA Privacy & Visibility Rules):
  * - C-Level & HR: เห็นทั้งบริษัท + เห็นรายละเอียดทั้งหมด
- * - Manager: เห็นทั้งแผนกของตัวเอง + เห็นรายละเอียดของลูกทีมในแผนก
+ * - Manager: เห็นทั้งแผนกของตัวเองและแผนกที่ดูแลเพิ่มเติม (managedDepartments) + เห็นรายละเอียดของลูกทีมในแผนก
  * - Employee: เห็นของตัวเอง (ครบ) + เห็นเพื่อนในแผนกเดียวกัน (ซ่อนเหตุผลส่วนตัวและไฟล์แนบตาม PDPA)
  */
 export function filterLeavesForViewer(
@@ -1306,12 +1380,10 @@ export function filterLeavesForViewer(
   }
 
   if (viewer.role === 'manager') {
-    const viewerDept = (viewer.department || '').trim().toLowerCase();
     return leaves
       .filter((l) => {
         if (l.userId === viewer.id) return true;
-        const leaveDept = (l.department || '').trim().toLowerCase();
-        return Boolean(viewerDept && leaveDept && viewerDept === leaveDept);
+        return canActorManageDepartment(viewer, l.department);
       })
       .map((l) => ({ ...l, isRedacted: false }));
   }
@@ -1375,26 +1447,18 @@ export function checkApprovalPermission(
 
   // ขั้นที่ 1 สำหรับ Employee: รอหัวหน้าแผนก (pending_manager)
   if (leave.status === 'pending_manager') {
-    const actorDept = (actor.department || '').trim().toLowerCase();
-    const leaveDept = (leave.department || '').trim().toLowerCase();
-    const isDeptManager =
-      (actor.role === 'manager' || actor.role === 'c_level') &&
-      Boolean(actorDept) &&
-      actorDept !== 'executive (c-level)' &&
-      actorDept !== 'executive' &&
-      actorDept !== 'ผู้บริหาร (c-level)';
-
-    if (isDeptManager) {
+    const managedDepts = getManagedDepartmentsForUser(actor);
+    if (managedDepts.length > 0) {
       if (actor.id === leave.userId) {
         return {
           allowed: false,
           error: 'ผู้ยื่นใบลาไม่สามารถกดอนุมัติใบลาของตนเองได้',
         };
       }
-      if (!leaveDept || actorDept !== leaveDept) {
+      if (!canActorManageDepartment(actor, leave.department)) {
         return {
           allowed: false,
-          error: `เฉพาะหัวหน้าแผนกในสังกัดเท่านั้นที่สามารถอนุมัติขั้นที่ 1 ได้ (หัวหน้าแผนก ${actor.department || '-'} ไม่สามารถอนุมัติใบลาของแผนก ${leave.department || '-'})`,
+          error: `เฉพาะหัวหน้าแผนกในสังกัดเท่านั้นที่สามารถอนุมัติขั้นที่ 1 ได้ (หัวหน้าแผนก ${managedDepts.join(', ')} ไม่สามารถอนุมัติใบลาของแผนก ${leave.department || '-'})`,
         };
       }
       return {
@@ -1488,22 +1552,14 @@ export function checkRejectionPermission(
   }
 
   if (leave.status === 'pending_manager') {
-    const actorDept = (actor.department || '').trim().toLowerCase();
-    const leaveDept = (leave.department || '').trim().toLowerCase();
-    const isDeptManager =
-      (actor.role === 'manager' || actor.role === 'c_level') &&
-      Boolean(actorDept) &&
-      actorDept !== 'executive (c-level)' &&
-      actorDept !== 'executive' &&
-      actorDept !== 'ผู้บริหาร (c-level)';
-
-    if (isDeptManager) {
-      if (actorDept === leaveDept) {
+    const managedDepts = getManagedDepartmentsForUser(actor);
+    if (managedDepts.length > 0) {
+      if (canActorManageDepartment(actor, leave.department)) {
         return { allowed: true };
       }
       return {
         allowed: false,
-        error: `คุณไม่มีสิทธิ์ปฏิเสธใบลานี้ (หัวหน้าแผนก ${actor.department || '-'} ไม่สามารถปฏิเสธใบลาของแผนก ${leave.department || '-'})`,
+        error: `คุณไม่มีสิทธิ์ปฏิเสธใบลานี้ (หัวหน้าแผนก ${managedDepts.join(', ')} ไม่สามารถปฏิเสธใบลาของแผนก ${leave.department || '-'})`,
       };
     }
     return {

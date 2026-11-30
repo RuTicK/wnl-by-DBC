@@ -25,6 +25,7 @@ import {
   extractWfhMeetLinkAndNote,
   normalizeAndValidateMeetLink,
   parseEmailList,
+  parseManagedDepartments,
   STANDARD_LEAVE_QUOTAS,
 } from './leave-utils';
 
@@ -430,6 +431,7 @@ export const USER_SHEET_HEADERS = [
   'wfaQuota',
   'cLevelApproverId',
   'avatarUrl',
+  'managedDepartments',
 ];
 
 export function userToRow(u: User): (string | number)[] {
@@ -439,6 +441,7 @@ export function userToRow(u: User): (string | number)[] {
       ? `${u.email || ''}, ${u.secondaryEmail.trim().toLowerCase()}`
       : u.email || '';
   const q = normalizeUserQuotas(u.quotas);
+  const managedDepts = parseManagedDepartments(u.managedDepartments);
   return [
     u.id,
     u.name,
@@ -455,6 +458,7 @@ export function userToRow(u: User): (string | number)[] {
     q.wfa,
     u.cLevelApproverId || '',
     u.avatarUrl || '',
+    managedDepts.join(', '),
   ];
 }
 
@@ -466,6 +470,7 @@ export function rowToUser(row: string[]): User {
   const derivedUsername = email.includes('@')
     ? email.split('@')[0].split('.')[0]
     : (row[0] || '').toLowerCase();
+  const managedDepartments = parseManagedDepartments(row[15]);
 
   return {
     id: row[0] || '',
@@ -479,6 +484,7 @@ export function rowToUser(row: string[]): User {
     startDate: row[7] || '2023-01-01',
     username: derivedUsername,
     cLevelApproverId: row[13] || undefined,
+    ...(managedDepartments.length > 0 ? { managedDepartments } : {}),
     avatarUrl: (row[14] || '').trim() || undefined,
     quotas: {
       sick: parseQuotaNumber(row[8], STANDARD_LEAVE_QUOTAS.sick),
@@ -676,6 +682,7 @@ export function userToAppSheetRow(u: User): Record<string, string | number> {
   }
   obj['CLevelApproverId'] = u.cLevelApproverId || '';
   obj['AvatarUrl'] = u.avatarUrl || '';
+  obj['ManagedDepartments'] = parseManagedDepartments(u.managedDepartments).join(', ');
   return obj;
 }
 
@@ -706,6 +713,9 @@ export function appSheetRowToUser(row: Record<string, any>): User {
     row.clevelapproverid ||
     ''
   ).toString().trim();
+  const managedDepartments = parseManagedDepartments(
+    row.ManagedDepartments ?? row.managedDepartments ?? row.manageddepartments
+  );
 
   return {
     id: (row.id || row.Id || row.ID || '').toString().trim(),
@@ -719,6 +729,7 @@ export function appSheetRowToUser(row: Record<string, any>): User {
     startDate: (row.startDate || row.StartDate || '2023-01-01').toString().trim(),
     username: (row.username || row.Username || derivedUsername).toString().trim(),
     cLevelApproverId: cLevelApproverId || undefined,
+    ...(managedDepartments.length > 0 ? { managedDepartments } : {}),
     avatarUrl: (row.avatarUrl || row.AvatarUrl || '').toString().trim() || undefined,
     quotas: {
       sick: parseQuotaNumber(
@@ -930,9 +941,9 @@ export const SHEET_TAB_CONFIG: Record<
 > = {
   Users: {
     headers: USER_SHEET_HEADERS,
-    lastCol: 'O',
-    fullRange: 'Users!A1:O',
-    dataRange: 'Users!A2:O',
+    lastCol: 'P',
+    fullRange: 'Users!A1:P',
+    dataRange: 'Users!A2:P',
   },
   LeaveRequests: {
     headers: LEAVE_SHEET_HEADERS,

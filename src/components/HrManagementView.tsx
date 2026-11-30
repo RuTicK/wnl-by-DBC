@@ -20,13 +20,16 @@ import {
   getAdditionalUserEmails,
   getBangkokNow,
   getCompanyAliasEmail,
+  getManagedDepartmentsForUser,
   getNextEmployeeId,
   getProbationInfo,
   getUserEmails,
+  isGeneralExecutiveDepartment,
   isSuperAdminEmail,
   isSuperAdminUser,
   isValidEmailFormat,
   parseEmailList,
+  parseManagedDepartments,
   ROLE_META,
   STANDARD_LEAVE_QUOTAS,
 } from '@/lib/leave-utils';
@@ -362,6 +365,7 @@ interface HrManagementViewProps {
     position?: string;
     startDate?: string;
     cLevelApproverId?: string;
+    managedDepartments?: string[];
     quotas?: {
       sick?: number;
       personal?: number;
@@ -413,6 +417,7 @@ export default function HrManagementView({
         u.email.toLowerCase().includes(q) ||
         getUserEmails(u).some((e) => e.includes(q)) ||
         (u.department || '').toLowerCase().includes(q) ||
+        (u.managedDepartments || []).some((d) => d.toLowerCase().includes(q)) ||
         (u.position || '').toLowerCase().includes(q)
     );
   }, [users, empSearchQuery]);
@@ -435,7 +440,34 @@ export default function HrManagementView({
   const [empPosition, setEmpPosition] = useState('');
   const [empStartDate, setEmpStartDate] = useState('2024-01-15');
   const [empCLevelApproverId, setEmpCLevelApproverId] = useState<string>('');
+  const [empManagedDepartments, setEmpManagedDepartments] = useState<string[]>([]);
   const [savingEmp, setSavingEmp] = useState(false);
+
+  const availableManagedDepartmentOptions = useMemo(() => {
+    const raw: string[] = [...COMPANY_DEPARTMENTS];
+    for (const u of users) {
+      if (u.department && !isGeneralExecutiveDepartment(u.department)) {
+        raw.push(u.department);
+      }
+      if (Array.isArray(u.managedDepartments)) {
+        raw.push(...u.managedDepartments);
+      }
+    }
+    raw.push(...empManagedDepartments);
+    return parseManagedDepartments(raw);
+  }, [users, empManagedDepartments]);
+
+  const toggleManagedDepartment = (dept: string) => {
+    const clean = dept.trim();
+    if (!clean) return;
+    setEmpManagedDepartments((prev) => {
+      const exists = prev.some((d) => d.toLowerCase() === clean.toLowerCase());
+      if (exists) {
+        return prev.filter((d) => d.toLowerCase() !== clean.toLowerCase());
+      }
+      return parseManagedDepartments([...prev, clean]);
+    });
+  };
   const [isDeptDropdownOpen, setIsDeptDropdownOpen] = useState(false);
   const [deptValidationError, setDeptValidationError] = useState<string | null>(
     null
@@ -486,6 +518,7 @@ export default function HrManagementView({
     setEmpPosition('');
     setEmpStartDate(today);
     setEmpCLevelApproverId('');
+    setEmpManagedDepartments([]);
     setIsDeptDropdownOpen(false);
     setDeptValidationError(null);
     setModalError(null);
@@ -506,6 +539,7 @@ export default function HrManagementView({
     setEmpPosition(u.position || '');
     setEmpStartDate(u.startDate || '');
     setEmpCLevelApproverId(u.cLevelApproverId || '');
+    setEmpManagedDepartments(parseManagedDepartments(u.managedDepartments));
     setIsDeptDropdownOpen(false);
     setDeptValidationError(null);
     setModalError(null);
@@ -572,6 +606,10 @@ export default function HrManagementView({
           empRole === 'manager'
             ? empCLevelApproverId.trim() || undefined
             : undefined,
+        managedDepartments:
+          empRole === 'c_level' || empRole === 'manager'
+            ? parseManagedDepartments(empManagedDepartments)
+            : [],
         quotas: { ...STANDARD_LEAVE_QUOTAS },
       });
       if (!res.success) {
@@ -892,6 +930,30 @@ export default function HrManagementView({
                               ?.name.split(' ')[0] || u.cLevelApproverId}
                           </div>
                         )}
+                        {(u.role === 'c_level' || u.role === 'manager') &&
+                          (() => {
+                            const extraManaged = getManagedDepartmentsForUser(u).filter(
+                              (d) =>
+                                d.toLowerCase() !==
+                                (u.department || '').trim().toLowerCase()
+                            );
+                            if (extraManaged.length === 0) return null;
+                            return (
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                <span className="text-[10px] font-semibold text-purple-700">
+                                  {u.role === 'c_level' ? 'รักษาการ:' : 'ดูแลเพิ่ม:'}
+                                </span>
+                                {extraManaged.map((dept) => (
+                                  <span
+                                    key={dept}
+                                    className="inline-flex items-center rounded-md bg-purple-50 border border-purple-200/75 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700"
+                                  >
+                                    {dept}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
                       </td>
                       <td className="py-3.5 px-3 whitespace-nowrap">
                         {u.role === 'c_level' || u.role === 'admin' || !u.startDate ? (
@@ -1417,6 +1479,94 @@ export default function HrManagementView({
                     required={!isExecutiveRole}
                   />
                 </div>
+
+                {(empRole === 'c_level' || empRole === 'manager') && (
+                  <div className="sm:col-span-2 rounded-xl border border-purple-200/75 bg-purple-50/40 p-3.5 sm:p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div>
+                        <div className="font-semibold text-slate-800 text-xs sm:text-sm">
+                          {empRole === 'c_level'
+                            ? 'ฝ่ายที่รักษาการ / อนุมัติแทนหัวหน้าแผนก (เลือกได้หลายฝ่าย)'
+                            : 'ฝ่ายที่ดูแลและอนุมัติเพิ่มเติม (เลือกได้หลายฝ่าย)'}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {empRole === 'c_level'
+                            ? 'ติ๊กเลือกฝ่ายที่ผู้บริหารท่านนี้รักษาการแทน Manager เพื่อรับใบลาขั้นที่ 1 ของพนักงานในฝ่ายนั้นเข้าคิวอนุมัติ'
+                            : 'แผนกหลักด้านบนจะดูแลอัตโนมัติ สามารถติ๊กเลือกแผนกเพิ่มเติมได้หากดูแลหลายแผนกพร้อมกัน'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEmpManagedDepartments(availableManagedDepartmentOptions)
+                          }
+                          className="text-[11px] font-semibold text-[#0066FF] hover:underline cursor-pointer"
+                        >
+                          เลือกทุกฝ่าย
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setEmpManagedDepartments([])}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 hover:underline cursor-pointer"
+                        >
+                          ล้างที่เลือก
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {availableManagedDepartmentOptions.map((dept) => {
+                        const cleanPrimary = !isGeneralExecutiveDepartment(empDepartment)
+                          ? empDepartment.trim().toLowerCase()
+                          : '';
+                        const isPrimaryDept =
+                          Boolean(cleanPrimary) &&
+                          dept.toLowerCase() === cleanPrimary;
+                        const isSelected =
+                          isPrimaryDept ||
+                          empManagedDepartments.some(
+                            (d) => d.toLowerCase() === dept.toLowerCase()
+                          );
+                        return (
+                          <button
+                            key={dept}
+                            type="button"
+                            disabled={isPrimaryDept}
+                            onClick={() => toggleManagedDepartment(dept)}
+                            aria-pressed={isSelected}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition min-h-[34px] ${
+                              isPrimaryDept
+                                ? 'border-slate-300 bg-slate-100 text-slate-600 cursor-default'
+                                : isSelected
+                                  ? 'border-purple-500 bg-purple-600 text-white shadow-xs cursor-pointer hover:bg-purple-700'
+                                  : 'border-slate-200 bg-white text-slate-700 cursor-pointer hover:border-purple-300 hover:bg-purple-50/70'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-3.5 w-3.5 items-center justify-center rounded-sm border ${
+                                isSelected
+                                  ? isPrimaryDept
+                                    ? 'border-slate-400 bg-slate-400 text-white'
+                                    : 'border-white/80 bg-white/20 text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {isSelected && <Check className="h-2.5 w-2.5" />}
+                            </span>
+                            <span>{dept}</span>
+                            {isPrimaryDept && (
+                              <span className="text-[10px] font-normal text-slate-500">
+                                (ฝ่ายหลัก)
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label

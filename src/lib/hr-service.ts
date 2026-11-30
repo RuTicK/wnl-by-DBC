@@ -3,6 +3,7 @@ import {
   areEmailsEquivalent,
   calculateLeaveDays,
   calculateUserQuotaSummary,
+  canActorManageDepartment,
   checkApprovalPermission,
   checkProbationLeaveEligibility,
   checkRejectionPermission,
@@ -27,6 +28,7 @@ import {
   normalizeAndValidateMeetLink,
   parseDateUTC,
   parseEmailList,
+  parseManagedDepartments,
   STANDARD_LEAVE_QUOTAS,
   SUPER_ADMIN_ALT_EMAIL,
   SUPER_ADMIN_EMAIL,
@@ -782,11 +784,11 @@ export async function getSystemDataForUser(
     viewer.role === 'admin' || viewer.role === 'hr' || viewer.role === 'c_level'
       ? safeUsers
       : viewer.role === 'manager'
-        ? safeUsers.filter((u) => {
-            const viewerDept = (viewer.department || '').trim().toLowerCase();
-            const uDept = (u.department || '').trim().toLowerCase();
-            return Boolean(viewerDept && uDept && viewerDept === uDept);
-          })
+        ? safeUsers.filter(
+            (u) =>
+              u.id === safeViewer.id ||
+              canActorManageDepartment(safeViewer, u.department)
+          )
         : [safeViewer];
 
   const allQuotas = quotaTargetUsers.map((u) =>
@@ -1426,7 +1428,11 @@ export async function processLeaveAction(
           approvedBy: actor.id,
           approvedByName: actor.name,
           approvedAt: nowIso,
-          comment: comment?.trim() || 'อนุมัติขั้นที่ 1 (หัวหน้าแผนก)',
+          comment:
+            comment?.trim() ||
+            (actor.role === 'c_level'
+              ? 'อนุมัติขั้นที่ 1 (ผู้บริหารรักษาการหัวหน้าแผนก)'
+              : 'อนุมัติขั้นที่ 1 (หัวหน้าแผนก)'),
         };
       } else if (perm.step === 'c_level') {
         leave.status = 'pending_hr';
@@ -1854,6 +1860,7 @@ export interface UpsertEmployeeInput {
   position?: string;
   startDate?: string;
   cLevelApproverId?: string;
+  managedDepartments?: string[] | string;
   quotas?: {
     sick?: number;
     personal?: number;
@@ -2130,9 +2137,18 @@ export async function upsertEmployee(
             ? input.cLevelApproverId.trim() || undefined
             : current.cLevelApproverId
           : undefined;
+      const updatedManagedDepartments =
+        effectiveRole === 'c_level' || effectiveRole === 'manager'
+          ? parseManagedDepartments(
+              input.managedDepartments !== undefined
+                ? input.managedDepartments
+                : current.managedDepartments
+            )
+          : [];
 
       const {
         secondaryEmail: _oldSecondary,
+        managedDepartments: _oldManagedDepartments,
         ...currentWithoutSecondary
       } = current;
       const updated: User = {
@@ -2149,6 +2165,9 @@ export async function upsertEmployee(
         position,
         startDate: updatedStartDate,
         cLevelApproverId: updatedCLevelApproverId,
+        ...(updatedManagedDepartments.length > 0
+          ? { managedDepartments: updatedManagedDepartments }
+          : {}),
         quotas: cleanQuotas,
       };
       state.users[existingIndex] = updated;
@@ -2245,6 +2264,10 @@ export async function upsertEmployee(
         effectiveRole === 'manager' && input.cLevelApproverId
           ? input.cLevelApproverId.trim() || undefined
           : undefined;
+      const newManagedDepartments =
+        effectiveRole === 'c_level' || effectiveRole === 'manager'
+          ? parseManagedDepartments(input.managedDepartments)
+          : [];
 
       const newUser: User = {
         id: newId,
@@ -2258,6 +2281,9 @@ export async function upsertEmployee(
         position,
         startDate: cleanStartDate,
         cLevelApproverId: newCLevelApproverId,
+        ...(newManagedDepartments.length > 0
+          ? { managedDepartments: newManagedDepartments }
+          : {}),
         quotas: cleanQuotas,
       };
 
