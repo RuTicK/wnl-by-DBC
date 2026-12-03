@@ -19,7 +19,17 @@ import {
   STANDARD_LEAVE_QUOTAS,
 } from '@/lib/leave-utils';
 import { INITIAL_USERS } from '@/lib/mock-data';
-import { attendanceToRow, rowToAttendance } from '@/lib/storage';
+import {
+  attendanceToRow,
+  getDatabaseState,
+  invalidateGoogleSheetsCache,
+  rowToAttendance,
+  saveRuntimeAppConfig,
+  setGoogleSheetsClientFactoryForTest,
+  USER_SHEET_HEADERS,
+  userToRow,
+  withDatabaseLock,
+} from '@/lib/storage';
 import { COMPANY_DEPARTMENTS, LeaveRequest, SafeUser } from '@/lib/types';
 
 describe('Employee View & UX Updates (6 Requirements)', () => {
@@ -201,5 +211,87 @@ describe('Employee View & UX Updates (6 Requirements)', () => {
     expect(DURATION_TYPE_META.full.label).not.toContain('(');
     expect(DURATION_TYPE_META.half_morning.label).not.toContain('(');
     expect(DURATION_TYPE_META.half_afternoon.label).not.toContain('(');
+  });
+
+  it('7. coalesces concurrent Sheets reads via 15s TTL cache, bypasses inside withDatabaseLock, and supports fresh=1 bypass', async () => {
+    let batchGetCalls = 0;
+    const mockSheets: any = {
+      spreadsheets: {
+        get: async () => ({
+          data: {
+            sheets: [
+              { properties: { title: 'Users', sheetId: 1 } },
+              { properties: { title: 'LeaveRequests', sheetId: 2 } },
+              { properties: { title: 'Holidays', sheetId: 3 } },
+              { properties: { title: 'Attendance', sheetId: 4 } },
+            ],
+          },
+        }),
+        batchUpdate: async () => ({ data: { replies: [] } }),
+        values: {
+          batchGet: async () => {
+            batchGetCalls += 1;
+            await new Promise((r) => setTimeout(r, 20));
+            return {
+              data: {
+                valueRanges: [
+                  { values: [USER_SHEET_HEADERS, ...INITIAL_USERS.map(userToRow).map((r) => r.map(String))] },
+                  { values: [['id']] },
+                  { values: [['id']] },
+                  { values: [['id']] },
+                ],
+              },
+            };
+          },
+          batchUpdate: async () => ({ data: {} }),
+          batchClear: async () => ({ data: {} }),
+          get: async () => ({ data: { values: [] } }),
+          update: async () => ({ data: {} }),
+          append: async () => ({ data: {} }),
+        },
+      },
+    };
+
+    saveRuntimeAppConfig({
+      googleSheetId: 'cache-test-sheet',
+      googleServiceAccountEmail: 'bot@test.iam.gserviceaccount.com',
+      googlePrivateKey: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+    });
+    setGoogleSheetsClientFactoryForTest(async () => ({
+      sheets: mockSheets,
+      spreadsheetId: 'cache-test-sheet',
+    }));
+    invalidateGoogleSheetsCache();
+
+    try {
+      // 5 concurrent polling reads -> coalesced into 1 Google Sheets API call!
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => getDatabaseState({ useCacheInTest: true }))
+      );
+      expect(results).toHaveLength(5);
+      expect(batchGetCalls).toBe(1);
+
+      // Immediate subsequent read hits 15s TTL cache (still 1 call!)
+      await getDatabaseState({ useCacheInTest: true });
+      expect(batchGetCalls).toBe(1);
+
+      // Inside withDatabaseLock (mutations) ALWAYS bypasses cache -> 2 calls
+      await withDatabaseLock(async () => {
+        await getDatabaseState({ useCacheInTest: true });
+      });
+      expect(batchGetCalls).toBe(2);
+
+      // Explicit bypassCache: true (?fresh=1 manual refresh) -> 3 calls
+      await getDatabaseState({ bypassCache: true, useCacheInTest: true });
+      expect(batchGetCalls).toBe(3);
+    } finally {
+      setGoogleSheetsClientFactoryForTest(null);
+      saveRuntimeAppConfig({
+        googleSheetId: '',
+        googleServiceAccountEmail: '',
+        googlePrivateKey: '',
+      });
+      invalidateGoogleSheetsCache();
+    }
   });
 });

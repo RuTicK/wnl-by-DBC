@@ -64,7 +64,8 @@ export async function GET(req: NextRequest) {
     }
 
     // Require verified HttpOnly session cookie — NEVER trust ?userId= from client!
-    const auth = await authenticateRequest(req);
+    const bypassCache = searchParams.get('fresh') === '1';
+    const auth = await authenticateRequest(req, { bypassCache });
     if (!auth.ok) {
       return auth.response;
     }
@@ -81,7 +82,11 @@ export async function GET(req: NextRequest) {
       mode: auth.mode,
       syncError: auth.syncError,
     });
-    return NextResponse.json(payload);
+    return NextResponse.json(payload, {
+      headers: {
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      },
+    });
   } catch (err) {
     if (err instanceof GoogleSheetsUnavailableError) {
       return NextResponse.json(

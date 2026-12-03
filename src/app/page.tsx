@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -48,11 +48,16 @@ import {
 
 type MainTab = 'OFFICE' | 'CALENDAR' | 'APPROVALS' | 'DASHBOARD' | 'MANAGEMENT';
 
+const AUTO_REFRESH_INTERVAL_MS = 30_000; // อัปเดตอัตโนมัติทุก 30 วินาทีขณะเปิดหน้าจอ
+const FOCUS_REFRESH_COOLDOWN_MS = 5_000; // เว้นระยะขั้นต่ำ 5 วินาทีเมื่อสลับแท็บกลับมา
+const SYNC_CHANNEL_NAME = 'hr-dbc-live-sync';
+
 export default function HomePage() {
   const [currentUser, setCurrentUser] = useState<SafeUser | null>(null);
   const [systemData, setSystemData] = useState<DashboardPayload | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>('OFFICE');
   const [loadingData, setLoadingData] = useState<boolean>(false);
+  const [lastSyncedTime, setLastSyncedTime] = useState<string>('');
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [isPolicyModalOpen, setIsPolicyModalOpen] = useState<boolean>(false);
@@ -63,6 +68,9 @@ export default function HomePage() {
     undefined
   );
 
+  const isFetchingRef = useRef<boolean>(false);
+  const lastFetchAtRef = useRef<number>(0);
+
   const currentYear = useMemo(() => getBangkokNow().year, []);
 
   const isHrOrCLevel =
@@ -70,41 +78,80 @@ export default function HomePage() {
     currentUser?.role === 'c_level' ||
     currentUser?.role === 'admin';
 
-  const fetchDashboardData = useCallback(async () => {
-    setLoadingData(true);
+  const broadcastDataUpdated = useCallback(() => {
     try {
-      const res = await fetch(`/api/system?year=${currentYear}`, {
-        credentials: 'same-origin',
-      });
-      const data = await res.json();
-      if (res.ok && data.currentUser) {
-        setStorageError(null);
-        setSystemData(data);
-        setCurrentUser(data.currentUser);
-        setActiveTab((prev) =>
-          (prev === 'MANAGEMENT' || prev === 'DASHBOARD') &&
-          data.currentUser.role !== 'hr' &&
-          data.currentUser.role !== 'c_level' &&
-          data.currentUser.role !== 'admin'
-            ? 'OFFICE'
-            : prev
-        );
-      } else if (res.status === 401) {
-        setStorageError(null);
-        setCurrentUser(null);
-        setSystemData(null);
-      } else if (res.status === 503 || data.storageUnavailable) {
-        setStorageError(
-          data.error ||
-            'ไม่สามารถเชื่อมต่อฐานข้อมูล Google Sheets ได้ชั่วคราว กรุณาลองใหม่อีกครั้ง'
-        );
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+        ch.postMessage({ type: 'refresh', at: Date.now() });
+        ch.close();
       }
     } catch {
-      // Preserve current UI state on transient network errors instead of forcing logout
-    } finally {
-      setLoadingData(false);
+      // Ignore BroadcastChannel errors in unsupported browsers
     }
-  }, [currentYear]);
+  }, []);
+
+  const fetchDashboardData = useCallback(
+    async (options?: {
+      silent?: boolean;
+      fresh?: boolean;
+      notifyTabs?: boolean;
+    }) => {
+      const silent = Boolean(options?.silent);
+      const fresh = Boolean(options?.fresh);
+      if (silent && isFetchingRef.current) {
+        return;
+      }
+      isFetchingRef.current = true;
+      if (!silent) {
+        setLoadingData(true);
+      }
+      try {
+        const query = fresh
+          ? `/api/system?year=${currentYear}&fresh=1`
+          : `/api/system?year=${currentYear}`;
+        const res = await fetch(query, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const data = await res.json();
+        if (res.ok && data.currentUser) {
+          lastFetchAtRef.current = Date.now();
+          setLastSyncedTime(getBangkokNow().timeStr);
+          setStorageError(null);
+          setSystemData(data);
+          setCurrentUser(data.currentUser);
+          setActiveTab((prev) =>
+            (prev === 'MANAGEMENT' || prev === 'DASHBOARD') &&
+            data.currentUser.role !== 'hr' &&
+            data.currentUser.role !== 'c_level' &&
+            data.currentUser.role !== 'admin'
+              ? 'OFFICE'
+              : prev
+          );
+          if (options?.notifyTabs) {
+            broadcastDataUpdated();
+          }
+        } else if (res.status === 401) {
+          setStorageError(null);
+          setCurrentUser(null);
+          setSystemData(null);
+        } else if (!silent && (res.status === 503 || data.storageUnavailable)) {
+          setStorageError(
+            data.error ||
+              'ไม่สามารถเชื่อมต่อฐานข้อมูล Google Sheets ได้ชั่วคราว กรุณาลองใหม่อีกครั้ง'
+          );
+        }
+      } catch {
+        // Preserve current UI state on transient network errors instead of forcing logout
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) {
+          setLoadingData(false);
+        }
+      }
+    },
+    [currentYear, broadcastDataUpdated]
+  );
 
   // Restore session from server HttpOnly session cookie
   useEffect(() => {
@@ -121,6 +168,69 @@ export default function HomePage() {
       active = false;
     };
   }, [fetchDashboardData]);
+
+  // Smart Near-Real-Time Auto-Refresh:
+  // 1) โพลล์เงียบๆ ทุก 30 วินาทีเฉพาะตอนแท็บกำลังเปิดดูอยู่ (หยุดพักอัตโนมัติเมื่อพับหน้าจอ/สลับแท็บ)
+  // 2) อัปเดตทันทีเมื่อสลับแท็บกลับมา, โฟกัสหน้าต่าง หรือเน็ตกลับมาออนไลน์ (พร้อม cooldown 5 วินาที)
+  // 3) ซิงก์ข้ามแท็บทันทีผ่าน BroadcastChannel เมื่อทำรายการในอีกแท็บหนึ่ง
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const triggerDebouncedSilentRefresh = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'visible'
+      ) {
+        return;
+      }
+      if (Date.now() - lastFetchAtRef.current < FOCUS_REFRESH_COOLDOWN_MS) {
+        return;
+      }
+      void fetchDashboardData({ silent: true });
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchDashboardData({ silent: true });
+      }
+    }, AUTO_REFRESH_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerDebouncedSilentRefresh();
+      }
+    };
+    const handleFocus = () => triggerDebouncedSilentRefresh();
+    const handleOnline = () => {
+      void fetchDashboardData({ silent: true });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+        channel.onmessage = () => {
+          void fetchDashboardData({ silent: true });
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      if (channel) {
+        channel.close();
+      }
+    };
+  }, [currentUser, fetchDashboardData]);
 
   // Enforce role-based tab access
   useEffect(() => {
@@ -238,7 +348,7 @@ export default function HomePage() {
       if (!res.ok) {
         return { success: false, error: data.error || 'ยื่นคำขอไม่สำเร็จ' };
       }
-      await fetchDashboardData();
+      await fetchDashboardData({ fresh: true, notifyTabs: true });
       return { success: true };
     } catch {
       return {
@@ -269,7 +379,7 @@ export default function HomePage() {
       if (!res.ok) {
         return { success: false, error: data.error || 'ดำเนินการไม่สำเร็จ' };
       }
-      await fetchDashboardData();
+      await fetchDashboardData({ fresh: true, notifyTabs: true });
       return { success: true };
     } catch {
       return {
@@ -307,7 +417,7 @@ export default function HomePage() {
           error: data.error || 'ไม่สามารถยื่นคำขอคืนวันลาได้',
         };
       }
-      await fetchDashboardData();
+      await fetchDashboardData({ fresh: true, notifyTabs: true });
       return { success: true };
     } catch {
       return {
@@ -341,7 +451,7 @@ export default function HomePage() {
           error: data.error || 'ไม่สามารถดำเนินการกับคำขอคืนวันลาได้',
         };
       }
-      await fetchDashboardData();
+      await fetchDashboardData({ fresh: true, notifyTabs: true });
       return { success: true };
     } catch {
       return {
@@ -381,7 +491,7 @@ export default function HomePage() {
       if (!res.ok) {
         return { success: false, error: data.error || 'บันทึกเวลาเข้างานไม่สำเร็จ' };
       }
-      await fetchDashboardData();
+      await fetchDashboardData({ fresh: true, notifyTabs: true });
       return { success: true };
     } catch {
       return {
@@ -413,7 +523,7 @@ export default function HomePage() {
       if (!res.ok) {
         return { success: false, error: data.error || 'บันทึกเวลาออกงานไม่สำเร็จ' };
       }
-      await fetchDashboardData();
+      await fetchDashboardData({ fresh: true, notifyTabs: true });
       return { success: true };
     } catch {
       return {
@@ -458,7 +568,7 @@ export default function HomePage() {
     if (!res.ok) {
       return { success: false, error: data.error || 'บันทึกไม่สำเร็จ' };
     }
-    await fetchDashboardData();
+    await fetchDashboardData({ fresh: true, notifyTabs: true });
     return { success: true };
   };
 
@@ -474,7 +584,7 @@ export default function HomePage() {
     if (!res.ok) {
       return { success: false, error: data.error || 'ลบไม่สำเร็จ' };
     }
-    await fetchDashboardData();
+    await fetchDashboardData({ fresh: true, notifyTabs: true });
     return { success: true };
   };
 
@@ -496,7 +606,7 @@ export default function HomePage() {
     if (!res.ok) {
       return { success: false, error: data.error || 'บันทึกวันหยุดไม่สำเร็จ' };
     }
-    await fetchDashboardData();
+    await fetchDashboardData({ fresh: true, notifyTabs: true });
     return { success: true };
   };
 
@@ -512,7 +622,7 @@ export default function HomePage() {
     if (!res.ok) {
       return { success: false, error: data.error || 'ลบวันหยุดไม่สำเร็จ' };
     }
-    await fetchDashboardData();
+    await fetchDashboardData({ fresh: true, notifyTabs: true });
     return { success: true };
   };
 
@@ -558,7 +668,7 @@ export default function HomePage() {
           </div>
           <button
             type="button"
-            onClick={() => fetchDashboardData()}
+            onClick={() => fetchDashboardData({ fresh: true })}
             disabled={loadingData}
             className="w-full rounded-xl bg-[#0066FF] hover:bg-[#0052CC] py-3 px-5 text-sm font-semibold text-white transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
@@ -874,9 +984,9 @@ export default function HomePage() {
           <div className="flex items-center gap-1.5 pt-1">
             <button
               type="button"
-              onClick={() => fetchDashboardData()}
+              onClick={() => fetchDashboardData({ fresh: true })}
               className="flex-1 rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-slate-100 py-2 px-3 text-xs font-semibold text-slate-600 hover:text-slate-900 transition flex items-center justify-center gap-1.5 cursor-pointer"
-              title="รีเฟรชข้อมูล"
+              title="รีเฟรชข้อมูลทันที (ระบบซิงก์อัตโนมัติทุก 30 วินาที)"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${
@@ -895,6 +1005,13 @@ export default function HomePage() {
               <LogOut className="h-3.5 w-3.5" />
               <span>ออก</span>
             </button>
+          </div>
+
+          <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span className="tabular-nums">
+              ซิงก์อัตโนมัติ{lastSyncedTime ? ` · ${lastSyncedTime} น.` : ''}
+            </span>
           </div>
 
           {/* Legal Links in Sidebar */}
@@ -1072,7 +1189,7 @@ export default function HomePage() {
               {/* Refresh button */}
               <button
                 type="button"
-                onClick={() => fetchDashboardData()}
+                onClick={() => fetchDashboardData({ fresh: true })}
                 className="rounded-xl border border-slate-200/80 bg-white p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-50 transition cursor-pointer min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center active:scale-95"
                 title="รีเฟรชข้อมูล"
                 aria-label="รีเฟรชข้อมูล"
@@ -1295,7 +1412,7 @@ export default function HomePage() {
             </div>
             <button
               type="button"
-              onClick={() => fetchDashboardData()}
+              onClick={() => fetchDashboardData({ fresh: true })}
               disabled={loadingData}
               className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 shrink-0"
             >

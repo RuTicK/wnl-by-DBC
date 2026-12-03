@@ -257,7 +257,8 @@ export type AuthenticateRequestResult =
  * (ไม่เชื่อ actorId / userId จากฝั่ง client เด็ดขาด)
  */
 export async function authenticateRequest(
-  req: NextRequest
+  req: NextRequest,
+  options?: { bypassCache?: boolean }
 ): Promise<AuthenticateRequestResult> {
   const session = getSessionFromRequest(req);
   if (!session) {
@@ -275,7 +276,7 @@ export async function authenticateRequest(
   }
 
   try {
-    const { state, mode, syncError } = await getDatabaseState();
+    const { state, mode, syncError } = await getDatabaseState(options);
     const user = state.users.find((u) => u.id === session.uid);
 
     if (!user || !doesUserMatchEmail(user, session.email)) {

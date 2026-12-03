@@ -103,8 +103,21 @@ let memoryConfig: RuntimeAppConfig | null = null;
 // states can NEVER overwrite production Google Sheets data.
 const googleSheetsOriginStates = new WeakSet<DatabaseState>();
 
+// Short TTL read cache + in-flight deduplication for Google Sheets reads so
+// near-real-time client auto-refresh across many open tabs stays well within
+// Google Sheets API v4 rate limits (60 reads/min).
+// Mutations inside withDatabaseLock ALWAYS bypass cache and refresh it immediately on write.
+export const SHEETS_READ_CACHE_TTL_MS = 15_000;
+let sheetsReadCache: { state: DatabaseState; fetchedAt: number } | null = null;
+let inFlightSheetsRead: Promise<DatabaseState> | null = null;
+
+export function invalidateGoogleSheetsCache(): void {
+  sheetsReadCache = null;
+}
+
 // In-process async mutex to serialize read-modify-write mutations and prevent lost updates.
 let databaseLockTail: Promise<void> = Promise.resolve();
+let databaseLockDepth = 0;
 
 export async function withDatabaseLock<T>(task: () => Promise<T>): Promise<T> {
   const prev = databaseLockTail;
@@ -113,9 +126,11 @@ export async function withDatabaseLock<T>(task: () => Promise<T>): Promise<T> {
     release = resolve;
   });
   await prev;
+  databaseLockDepth += 1;
   try {
     return await task();
   } finally {
+    databaseLockDepth = Math.max(0, databaseLockDepth - 1);
     release();
   }
 }
@@ -153,6 +168,7 @@ export function saveRuntimeAppConfig(
     ...partial,
   };
   memoryConfig = updated;
+  invalidateGoogleSheetsCache();
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
     return updated;
   }
@@ -1626,14 +1642,58 @@ async function applySheetMutations(mutations: SheetMutation[]): Promise<void> {
 // Unified Public Storage API
 // ============================================================================
 
-export async function getDatabaseState(): Promise<{
+export async function getDatabaseState(options?: {
+  bypassCache?: boolean;
+  useCacheInTest?: boolean;
+}): Promise<{
   state: DatabaseState;
   mode: 'google_sheets' | 'demo_local';
   syncError?: string;
 }> {
   if (isGoogleSheetsConfigured()) {
+    const isTestEnv =
+      process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    const shouldUseCache =
+      !options?.bypassCache &&
+      databaseLockDepth === 0 &&
+      (!isTestEnv || Boolean(options?.useCacheInTest));
+
+    if (
+      shouldUseCache &&
+      sheetsReadCache &&
+      Date.now() - sheetsReadCache.fetchedAt < SHEETS_READ_CACHE_TTL_MS
+    ) {
+      return {
+        state: cloneState(sheetsReadCache.state),
+        mode: 'google_sheets',
+      };
+    }
+
     try {
-      const state = await readFromGoogleSheets();
+      let state: DatabaseState;
+      if (shouldUseCache) {
+        if (!inFlightSheetsRead) {
+          inFlightSheetsRead = readFromGoogleSheets()
+            .then((fresh) => {
+              sheetsReadCache = {
+                state: cloneState(fresh),
+                fetchedAt: Date.now(),
+              };
+              return fresh;
+            })
+            .finally(() => {
+              inFlightSheetsRead = null;
+            });
+        }
+        const shared = await inFlightSheetsRead;
+        state = cloneState(shared);
+      } else {
+        state = await readFromGoogleSheets();
+        sheetsReadCache = {
+          state: cloneState(state),
+          fetchedAt: Date.now(),
+        };
+      }
       return { state, mode: 'google_sheets' };
     } catch (err) {
       const message =
@@ -1661,11 +1721,17 @@ export async function saveDatabaseState(
         'ปฏิเสธการบันทึก: ไม่อนุญาตให้เขียนข้อมูลจำลอง (Local/Mock) ทับ Google Sheets'
       );
     }
+    invalidateGoogleSheetsCache();
     if (mutations && mutations.length > 0) {
       await applySheetMutations(mutations);
     } else {
       await writeToGoogleSheets(state);
     }
+    // Immediately refresh short TTL read cache so polling clients see new mutations right away
+    sheetsReadCache = {
+      state: cloneState(state),
+      fetchedAt: Date.now(),
+    };
     // Keep local mirror updated only after Google Sheets write succeeds
     writeLocalStore(state);
     return { mode: 'google_sheets' };
