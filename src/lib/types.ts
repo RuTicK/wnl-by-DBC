@@ -17,7 +17,34 @@ export type LeaveType =
   | 'wfa'       // Work From Anywhere (ทำงานนอกบ้าน)
   | 'offsite';  // ทำงานนอกสถานที่ (ไปหาลูกค้า / ประชุมนอกสถานที่ / ออกบูธ)
 
-export type LeaveDuration = 'full' | 'half_morning' | 'half_afternoon';
+export type LeaveDuration =
+  | 'full'
+  | 'half_morning'
+  | 'half_afternoon'
+  | 'hourly';
+
+export type LeaveReturnStatus =
+  | 'pending_manager'
+  | 'pending_c_level'
+  | 'pending_hr'
+  | 'approved'
+  | 'rejected';
+
+export interface LeaveReturnRequest {
+  requestedAt: string;
+  returnDays: number;           // จำนวนวันโควต้าที่ขอคืน เช่น 1, 0.5, 0.125
+  returnHours?: number;         // กรณีคืนลากิจรายชั่วโมง (1-7 ชม.)
+  returnDates?: string[];       // วันที่กลับมาทำงานจริง / ไม่ได้ลา เช่น ['2026-12-11']
+  originalTotalDays: number;    // จำนวนวันเดิมก่อนขอคืน
+  originalStartDate: string;    // วันเริ่มเดิม
+  originalEndDate: string;      // วันสิ้นสุดเดิม
+  reason: string;               // เหตุผลการขอคืนวันลา
+  status: LeaveReturnStatus;
+  managerApproval?: ApprovalRecord;
+  cLevelApproval?: ApprovalRecord;
+  hrApproval?: ApprovalRecord;
+  rejectedBy?: RejectionRecord;
+}
 
 export type LeaveStatus =
   | 'pending_manager' // รอหัวหน้าแผนกอนุมัติ (ขั้นที่ 1 สำหรับ Employee)
@@ -104,6 +131,9 @@ export interface LeaveRequest {
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
   totalDays: number; // จำนวนวันสุทธิ (หัก ส.-อา. และวันหยุดนักขัตฤกษ์แล้ว)
+  leaveHours?: number; // จำนวนชั่วโมงลา (สำหรับลากิจรายชั่วโมง 1-7 ชม., 1 วัน = 8 ชม.)
+  startTime?: string;  // เวลาเริ่มลา HH:mm (เช่น 09:00 กรณีลากิจรายชั่วโมง)
+  endTime?: string;    // เวลาสิ้นสุดลา HH:mm (เช่น 10:00 กรณีลากิจรายชั่วโมง)
   reason: string;
   locationDetail?: string; // สถานที่ปฏิบัติงาน / ชื่อลูกค้า / งานออกบูธ
   attachmentUrl?: string;  // ลิงก์หรือรูปใบรับรองแพทย์ (Base64 / URL)
@@ -115,6 +145,7 @@ export interface LeaveRequest {
   hrApproval?: ApprovalRecord;      // ขั้นที่ 2 โดย HR (หรือ HR2 กรณี HR1 ลา)
   cLevelNotifiedAt?: string;        // เวลาที่ระบบแจ้งเตือน C-Level
   rejectedBy?: RejectionRecord;
+  returnRequest?: LeaveReturnRequest; // คำขอคืนวันลา (กรณีกลับมาทำงานก่อนกำหนด/ยกเลิกวันลาบางส่วนเพื่อคืนโควต้า)
   createdAt: string;
   isRedacted?: boolean; // true เมื่อแสดงให้เพื่อนร่วมแผนกดู (ซ่อนเหตุผลส่วนตัวตาม PDPA)
 }

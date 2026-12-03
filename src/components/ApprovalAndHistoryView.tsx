@@ -2,35 +2,61 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   BellRing,
   CheckCircle2,
   Clock,
   EyeOff,
   FileText,
   MapPin,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   UserCheck,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   canActorManageDepartment,
   checkApprovalPermission,
   checkRejectionPermission,
-  DURATION_TYPE_META,
+  checkReturnApprovalPermission,
+  checkReturnRejectionPermission,
+  formatDaysWithHours,
+  formatDurationLabel,
   formatThaiDate,
+  getEffectiveWorkingDatesForLeave,
   getManagedDepartmentsForUser,
+  hasPendingReturnRequest,
   LEAVE_TYPE_META,
+  RETURN_STATUS_META,
+  roundLeaveDays,
   STATUS_META,
+  WORKING_HOURS_PER_DAY,
 } from '@/lib/leave-utils';
-import { LeaveRequest, SafeUser } from '@/lib/types';
+import { Holiday, LeaveRequest, SafeUser } from '@/lib/types';
 
 interface ApprovalAndHistoryViewProps {
   currentUser: SafeUser;
   leaves: LeaveRequest[];
+  holidays?: Holiday[];
   onProcessLeaveAction: (
     leaveId: string,
     action: 'approve' | 'reject' | 'cancel',
+    comment?: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  onRequestLeaveReturn?: (
+    leaveId: string,
+    payload: {
+      returnDays?: number;
+      returnHours?: number;
+      returnDates?: string[];
+      reason: string;
+    }
+  ) => Promise<{ success: boolean; error?: string }>;
+  onProcessLeaveReturnAction?: (
+    leaveId: string,
+    action: 'approve_return' | 'reject_return',
     comment?: string
   ) => Promise<{ success: boolean; error?: string }>;
 }
@@ -38,7 +64,10 @@ interface ApprovalAndHistoryViewProps {
 export default function ApprovalAndHistoryView({
   currentUser,
   leaves,
+  holidays = [],
   onProcessLeaveAction,
+  onRequestLeaveReturn,
+  onProcessLeaveReturnAction,
 }: ApprovalAndHistoryViewProps) {
   const [subTab, setSubTab] = useState<'ACTION_QUEUE' | 'MY_LEAVES' | 'ALL'>(
     currentUser.role === 'employee' ? 'MY_LEAVES' : 'ACTION_QUEUE'
@@ -53,21 +82,34 @@ export default function ApprovalAndHistoryView({
     url: string;
     name: string;
   } | null>(null);
+  const [returnModalLeave, setReturnModalLeave] = useState<LeaveRequest | null>(
+    null
+  );
+  const [returnSelectedDates, setReturnSelectedDates] = useState<string[]>([]);
+  const [returnDaysInput, setReturnDaysInput] = useState<number>(1);
+  const [returnHoursInput, setReturnHoursInput] = useState<number>(1);
+  const [returnReason, setReturnReason] = useState<string>('');
+  const [returnError, setReturnError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!previewAttachment) return;
+    if (!previewAttachment && !returnModalLeave) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPreviewAttachment(null);
+        if (!processingId) setReturnModalLeave(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewAttachment]);
+  }, [previewAttachment, returnModalLeave, processingId]);
 
-  // รายการที่รอให้ผู้ใช้งานคนนี้กดอนุมัติตามสายบังคับบัญชา (รองรับทั้งแผนกหลักและแผนกที่รักษาการ/ดูแลเพิ่มเติม)
+  // รายการที่รอให้ผู้ใช้งานคนนี้กดอนุมัติตามสายบังคับบัญชา (รวมทั้งใบลาใหม่และคำขอคืนวันลา)
   const actionQueueLeaves = useMemo(() => {
-    return leaves.filter((l) => checkApprovalPermission(l, currentUser).allowed);
+    return leaves.filter(
+      (l) =>
+        checkApprovalPermission(l, currentUser).allowed ||
+        checkReturnApprovalPermission(l, currentUser).allowed
+    );
   }, [leaves, currentUser]);
 
   const myLeaves = useMemo(() => {
@@ -170,6 +212,152 @@ export default function ApprovalAndHistoryView({
               ? 'ปฏิเสธคำขอเรียบร้อยแล้ว'
               : 'ยกเลิกคำขอเรียบร้อยแล้ว';
         setFeedback({ type: 'success', message: msg });
+        setComments((prev) => ({ ...prev, [leaveId]: '' }));
+      }
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleOpenReturnModal = (leave: LeaveRequest) => {
+    setReturnError(null);
+    setReturnReason('');
+    if (leave.durationType === 'hourly') {
+      const currentHrs =
+        leave.leaveHours && leave.leaveHours > 0
+          ? leave.leaveHours
+          : Math.max(1, Math.round(leave.totalDays * WORKING_HOURS_PER_DAY));
+      setReturnHoursInput(currentHrs);
+      setReturnDaysInput(leave.totalDays);
+      setReturnSelectedDates([leave.startDate]);
+    } else if (
+      leave.durationType === 'half_morning' ||
+      leave.durationType === 'half_afternoon'
+    ) {
+      setReturnDaysInput(0.5);
+      setReturnSelectedDates([leave.startDate]);
+    } else {
+      const workingDates = getEffectiveWorkingDatesForLeave(leave, holidays);
+      if (workingDates.length > 1) {
+        // ค่าเริ่มต้นเลือกวันสุดท้าย (กรณีตัวอย่าง จอง 2 วัน ธุระเสร็จก่อนวันที่ 2 มาทำงาน -> คืน 1 วัน)
+        setReturnSelectedDates([workingDates[workingDates.length - 1]]);
+        setReturnDaysInput(1);
+      } else {
+        setReturnSelectedDates(workingDates);
+        setReturnDaysInput(leave.totalDays >= 1 ? 1 : leave.totalDays);
+      }
+    }
+    setReturnModalLeave(leave);
+  };
+
+  const handleSubmitReturnRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnModalLeave || !onRequestLeaveReturn) return;
+    if (!returnReason.trim()) {
+      setReturnError(
+        'กรุณาระบุเหตุผลการขอคืนวันลา (เช่น ธุระเสร็จก่อนกำหนด กลับมาทำงานตามปกติ)'
+      );
+      return;
+    }
+
+    const workingDates = getEffectiveWorkingDatesForLeave(
+      returnModalLeave,
+      holidays
+    );
+    let payload: {
+      returnDays?: number;
+      returnHours?: number;
+      returnDates?: string[];
+      reason: string;
+    };
+
+    if (returnModalLeave.durationType === 'hourly') {
+      const maxHrs =
+        returnModalLeave.leaveHours && returnModalLeave.leaveHours > 0
+          ? returnModalLeave.leaveHours
+          : Math.max(
+              1,
+              Math.round(returnModalLeave.totalDays * WORKING_HOURS_PER_DAY)
+            );
+      payload = {
+        returnHours: returnHoursInput,
+        returnDays: roundLeaveDays(returnHoursInput / WORKING_HOURS_PER_DAY),
+        ...(returnHoursInput === maxHrs
+          ? { returnDates: [returnModalLeave.startDate] }
+          : {}),
+        reason: returnReason.trim(),
+      };
+    } else if (
+      returnModalLeave.durationType === 'half_morning' ||
+      returnModalLeave.durationType === 'half_afternoon'
+    ) {
+      payload = {
+        returnDays: 0.5,
+        returnDates: [returnModalLeave.startDate],
+        reason: returnReason.trim(),
+      };
+    } else if (workingDates.length > 1) {
+      if (returnSelectedDates.length === 0) {
+        setReturnError('กรุณาเลือกอย่างน้อย 1 วันที่ต้องการขอคืนวันลา');
+        return;
+      }
+      payload = {
+        returnDates: [...returnSelectedDates].sort(),
+        returnDays: returnSelectedDates.length,
+        reason: returnReason.trim(),
+      };
+    } else {
+      payload = {
+        returnDays: returnDaysInput,
+        ...(returnDaysInput >= 1 && workingDates.length === 1
+          ? { returnDates: workingDates }
+          : {}),
+        reason: returnReason.trim(),
+      };
+    }
+
+    setProcessingId(returnModalLeave.id);
+    setReturnError(null);
+    try {
+      const res = await onRequestLeaveReturn(returnModalLeave.id, payload);
+      if (!res.success) {
+        setReturnError(res.error || 'ไม่สามารถยื่นคำขอคืนวันลาได้');
+      } else {
+        setReturnModalLeave(null);
+        setFeedback({
+          type: 'success',
+          message:
+            'ยื่นคำขอคืนวันลาเรียบร้อยแล้ว ระบบได้ส่งอีเมลแจ้งผู้อนุมัติเพื่อพิจารณาคืนโควต้าให้คุณแล้ว',
+        });
+      }
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleReturnDecision = async (
+    leaveId: string,
+    action: 'approve_return' | 'reject_return'
+  ) => {
+    if (!onProcessLeaveReturnAction) return;
+    setFeedback(null);
+    setProcessingId(leaveId);
+    try {
+      const comment = comments[leaveId] || '';
+      const res = await onProcessLeaveReturnAction(leaveId, action, comment);
+      if (!res.success) {
+        setFeedback({
+          type: 'error',
+          message: res.error || 'ไม่สามารถดำเนินการกับคำขอคืนวันลาได้',
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message:
+            action === 'approve_return'
+              ? 'อนุมัติคำขอคืนวันลาเรียบร้อยแล้ว'
+              : 'ไม่อนุมัติคำขอคืนวันลาเรียบร้อยแล้ว',
+        });
         setComments((prev) => ({ ...prev, [leaveId]: '' }));
       }
     } finally {
@@ -300,17 +488,30 @@ export default function ApprovalAndHistoryView({
           {displayedLeaves.map((lv) => {
             const typeMeta =
               LEAVE_TYPE_META[lv.leaveType] || LEAVE_TYPE_META.vacation;
-            const durMeta =
-              DURATION_TYPE_META[lv.durationType] || DURATION_TYPE_META.full;
             const statusMeta =
               STATUS_META[lv.status] || STATUS_META.pending_manager;
             const approvePerm = checkApprovalPermission(lv, currentUser);
             const rejectPerm = checkRejectionPermission(lv, currentUser);
+            const returnApprovePerm = checkReturnApprovalPermission(
+              lv,
+              currentUser
+            );
+            const returnRejectPerm = checkReturnRejectionPermission(
+              lv,
+              currentUser
+            );
             const canCancel =
               lv.userId === currentUser.id &&
               (lv.status === 'pending_manager' ||
                 lv.status === 'pending_c_level' ||
                 lv.status === 'pending_hr');
+            const canRequestReturn =
+              Boolean(onRequestLeaveReturn) &&
+              lv.userId === currentUser.id &&
+              lv.status === 'approved' &&
+              lv.totalDays > 0 &&
+              !hasPendingReturnRequest(lv) &&
+              lv.returnRequest?.status !== 'approved';
 
             const isCLevelStep1Workflow =
               lv.requesterRole === 'manager' ||
@@ -354,10 +555,10 @@ export default function ApprovalAndHistoryView({
                           </strong>
                         </span>
                         <span className="text-slate-300">·</span>
-                        <span>{durMeta.label}</span>
+                        <span>{formatDurationLabel(lv)}</span>
                         <span className="text-slate-300">·</span>
                         <strong className="text-[#0066FF] font-bold tabular-nums">
-                          รวมสุทธิ {lv.totalDays} วันทำการ
+                          รวมสุทธิ {formatDaysWithHours(lv.totalDays)}
                         </strong>
                       </div>
                     </div>
@@ -454,7 +655,11 @@ export default function ApprovalAndHistoryView({
                                 className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 border border-rose-200/70 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100/80 transition cursor-pointer"
                               >
                                 <FileText className="h-3.5 w-3.5" />
-                                <span>ดูรูปใบรับรองแพทย์</span>
+                                <span>
+                                  {lv.leaveType === 'sick'
+                                    ? 'ดูรูปใบรับรองแพทย์'
+                                    : 'ดูรูปหลักฐานแนบ'}
+                                </span>
                               </button>
                             ) : (
                               <a
@@ -676,10 +881,86 @@ export default function ApprovalAndHistoryView({
                   </div>
                 )}
 
-                {/* Bottom Action Controls (Approve / Reject / Cancel) */}
+                {/* Leave Return / Quota Refund Section (คำขอคืนวันลา) */}
+                {lv.returnRequest && (
+                  <div
+                    className={`rounded-xl border p-4 space-y-2.5 text-xs sm:text-sm ${
+                      lv.returnRequest.status === 'approved'
+                        ? 'border-emerald-200/80 bg-emerald-50/45'
+                        : lv.returnRequest.status === 'rejected'
+                          ? 'border-rose-200/80 bg-rose-50/45'
+                          : 'border-indigo-200/80 bg-indigo-50/45'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-bold text-slate-900">
+                        <RotateCcw className="h-4 w-4 text-indigo-600 shrink-0" />
+                        <span>
+                          คำขอคืนวันลา (+{formatDaysWithHours(lv.returnRequest.returnDays)})
+                        </span>
+                      </div>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                          RETURN_STATUS_META[lv.returnRequest.status].badgeClass
+                        }`}
+                      >
+                        {RETURN_STATUS_META[lv.returnRequest.status].label}
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-slate-700 space-y-1">
+                      {lv.returnRequest.returnDates &&
+                        lv.returnRequest.returnDates.length > 0 && (
+                          <div>
+                            <span className="font-semibold text-slate-800">
+                              วันที่กลับมาทำงาน/ขอคืน:
+                            </span>{' '}
+                            {lv.returnRequest.returnDates
+                              .map((d) => formatThaiDate(d, true))
+                              .join(', ')}
+                          </div>
+                        )}
+                      <div>
+                        <span className="font-semibold text-slate-800">
+                          เหตุผลขอคืนวันลา:
+                        </span>{' '}
+                        {lv.returnRequest.reason}
+                      </div>
+                      {(lv.returnRequest.managerApproval ||
+                        lv.returnRequest.cLevelApproval) && (
+                        <div className="text-emerald-700">
+                          ✓ อนุมัติคืนวันลาขั้น 1 โดย{' '}
+                          <strong>
+                            {lv.returnRequest.cLevelApproval?.approvedByName ||
+                              lv.returnRequest.managerApproval?.approvedByName}
+                          </strong>
+                        </div>
+                      )}
+                      {lv.returnRequest.hrApproval && (
+                        <div className="text-emerald-700">
+                          ✓ อนุมัติคืนโควต้าขั้น 2 โดย{' '}
+                          <strong>{lv.returnRequest.hrApproval.approvedByName}</strong>
+                        </div>
+                      )}
+                      {lv.returnRequest.rejectedBy && (
+                        <div className="text-rose-700">
+                          ✕ ไม่อนุมัติโดย{' '}
+                          <strong>{lv.returnRequest.rejectedBy.userName}</strong>:{' '}
+                          {lv.returnRequest.rejectedBy.reason}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Bottom Action Controls (Approve / Reject / Return / Cancel) */}
                 {((currentUser.role !== 'employee' &&
-                  (approvePerm.allowed || rejectPerm.allowed)) ||
-                  canCancel) && (
+                  (approvePerm.allowed ||
+                    rejectPerm.allowed ||
+                    returnApprovePerm.allowed ||
+                    returnRejectPerm.allowed)) ||
+                  canCancel ||
+                  canRequestReturn) && (
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-3.5 border-t border-slate-100">
                     {currentUser.role !== 'employee' &&
                     (approvePerm.allowed || rejectPerm.allowed) ? (
@@ -742,30 +1023,373 @@ export default function ApprovalAndHistoryView({
                           )}
                         </div>
                       </div>
+                    ) : currentUser.role !== 'employee' &&
+                      (returnApprovePerm.allowed || returnRejectPerm.allowed) &&
+                      onProcessLeaveReturnAction ? (
+                      <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                        <input
+                          type="text"
+                          value={comments[lv.id] || ''}
+                          onChange={(e) =>
+                            setComments((prev) => ({
+                              ...prev,
+                              [lv.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="หมายเหตุการอนุมัติคืนวันลา / เหตุผลที่ไม่อนุมัติ (ถ้ามี)..."
+                          className="flex-1 rounded-xl border border-indigo-200 bg-indigo-50/40 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 hover:border-indigo-300 focus:border-[#0066FF] focus:bg-white focus:outline-hidden min-h-[42px] transition"
+                        />
+
+                        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+                          {returnApprovePerm.allowed && (
+                            <button
+                              type="button"
+                              disabled={processingId === lv.id}
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `ยืนยันอนุมัติคำขอคืนวันลาของ ${lv.userName} (+${formatDaysWithHours(lv.returnRequest?.returnDays || 0)}) ใช่หรือไม่?`
+                                  )
+                                ) {
+                                  handleReturnDecision(lv.id, 'approve_return');
+                                }
+                              }}
+                              className="w-full sm:w-auto rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold text-white disabled:opacity-50 transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[42px]"
+                            >
+                              <RotateCcw className="h-4 w-4 shrink-0" />
+                              <span className="truncate">
+                                {returnApprovePerm.step === 'hr'
+                                  ? 'อนุมัติคืนวันลา (คืนโควต้า)'
+                                  : 'อนุมัติคืนวันลา (ขั้น 1)'}
+                              </span>
+                            </button>
+                          )}
+
+                          {returnRejectPerm.allowed && (
+                            <button
+                              type="button"
+                              disabled={processingId === lv.id}
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    'ยืนยันไม่อนุมัติคำขอคืนวันลานี้ใช่หรือไม่?'
+                                  )
+                                ) {
+                                  handleReturnDecision(lv.id, 'reject_return');
+                                }
+                              }}
+                              className="w-full sm:w-auto rounded-xl border border-rose-200 bg-white hover:bg-rose-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-rose-600 disabled:opacity-50 transition flex items-center justify-center gap-1.5 cursor-pointer min-h-[42px] active:scale-[0.98]"
+                            >
+                              <XCircle className="h-4 w-4 shrink-0" />
+                              <span>ไม่อนุมัติคืนวันลา</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     ) : (
                       <div />
                     )}
 
-                    {canCancel && (
-                      <button
-                        type="button"
-                        disabled={processingId === lv.id}
-                        onClick={() => {
-                          if (window.confirm('คุณต้องการยกเลิกคำขอใบลาของตนเองใช่หรือไม่?')) {
-                            handleAction(lv.id, 'cancel');
-                          }
-                        }}
-                        className="w-full sm:w-auto rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 min-h-[42px]"
-                      >
-                        <Trash2 className="h-4 w-4 shrink-0" />
-                        <span>ยกเลิกใบลาของฉัน</span>
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {canRequestReturn && (
+                        <button
+                          type="button"
+                          disabled={processingId === lv.id}
+                          onClick={() => handleOpenReturnModal(lv)}
+                          className="w-full sm:w-auto rounded-xl border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100/80 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-indigo-700 transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 min-h-[42px]"
+                        >
+                          <RotateCcw className="h-4 w-4 shrink-0" />
+                          <span>ขอคืนวันลา</span>
+                        </button>
+                      )}
+
+                      {canCancel && (
+                        <button
+                          type="button"
+                          disabled={processingId === lv.id}
+                          onClick={() => {
+                            if (window.confirm('คุณต้องการยกเลิกคำขอใบลาของตนเองใช่หรือไม่?')) {
+                              handleAction(lv.id, 'cancel');
+                            }
+                          }}
+                          className="w-full sm:w-auto rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 min-h-[42px]"
+                        >
+                          <Trash2 className="h-4 w-4 shrink-0" />
+                          <span>ยกเลิกใบลาของฉัน</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal: ยื่นคำขอคืนวันลา (Leave Return / Quota Refund) */}
+      {returnModalLeave && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ยื่นคำขอคืนวันลา"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4 animate-ui-fade"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !processingId) {
+              setReturnModalLeave(null);
+            }
+          }}
+        >
+          <div className="relative flex h-auto max-h-[92dvh] sm:max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200/80 animate-ui-modal">
+            <div className="shrink-0 flex items-center justify-between border-b border-slate-100 bg-white px-5 sm:px-6 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-200/60 shrink-0">
+                  <RotateCcw className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 tracking-tight truncate">
+                    ยื่นคำขอคืนวันลา
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate mt-0.5">
+                    กลับมาทำงานก่อนกำหนด เพื่อขอคืนโควต้าวันลาที่ไม่ได้ใช้จริง
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !processingId && setReturnModalLeave(null)}
+                className="rounded-xl p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center"
+                aria-label="ปิดหน้าต่าง"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSubmitReturnRequest}
+              className="flex-1 overflow-y-auto momentum-scroll p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] space-y-4 text-sm"
+            >
+              {returnError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl bg-rose-50 border border-rose-200/80 p-3.5 text-xs sm:text-sm text-rose-700 font-medium"
+                >
+                  <AlertCircle className="h-4.5 w-4.5 text-rose-500 shrink-0 mt-0.5" />
+                  <span>{returnError}</span>
+                </div>
+              )}
+
+              {/* Original Leave Summary */}
+              <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-3.5 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900">
+                    {LEAVE_TYPE_META[returnModalLeave.leaveType]?.label} (#{returnModalLeave.id})
+                  </span>
+                  <span className="font-semibold text-[#0066FF] tabular-nums">
+                    ลาเดิม {formatDaysWithHours(returnModalLeave.totalDays)}
+                  </span>
+                </div>
+                <div className="text-slate-500">
+                  ช่วงวันที่เดิม: {formatThaiDate(returnModalLeave.startDate)}
+                  {returnModalLeave.endDate !== returnModalLeave.startDate
+                    ? ` – ${formatThaiDate(returnModalLeave.endDate)}`
+                    : ''}{' '}
+                  ({formatDurationLabel(returnModalLeave)})
+                </div>
+              </div>
+
+              {/* Dynamic Selector based on Leave Duration Type */}
+              {(() => {
+                const workingDates = getEffectiveWorkingDatesForLeave(
+                  returnModalLeave,
+                  holidays
+                );
+                if (returnModalLeave.durationType === 'hourly') {
+                  const maxHrs =
+                    returnModalLeave.leaveHours && returnModalLeave.leaveHours > 0
+                      ? returnModalLeave.leaveHours
+                      : Math.max(
+                          1,
+                          Math.round(
+                            returnModalLeave.totalDays * WORKING_HOURS_PER_DAY
+                          )
+                        );
+                  return (
+                    <div className="space-y-2">
+                      <label className="block text-xs sm:text-sm font-semibold text-slate-700">
+                        จำนวนชั่วโมงที่ต้องการขอคืน (สูงสุด {maxHrs} ชม.)
+                      </label>
+                      <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                        {Array.from({ length: maxHrs }, (_, i) => i + 1).map(
+                          (hr) => (
+                            <button
+                              key={hr}
+                              type="button"
+                              onClick={() => {
+                                setReturnHoursInput(hr);
+                                setReturnDaysInput(
+                                  roundLeaveDays(hr / WORKING_HOURS_PER_DAY)
+                                );
+                              }}
+                              className={`rounded-lg border py-2 text-xs font-bold transition cursor-pointer tabular-nums ${
+                                returnHoursInput === hr
+                                  ? 'border-indigo-600 bg-indigo-600 text-white'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300'
+                              }`}
+                            >
+                              {hr} ชม.
+                            </button>
+                          )
+                        )}
+                      </div>
+                      <div className="rounded-lg bg-emerald-50 border border-emerald-200/75 px-3 py-2 text-xs font-semibold text-emerald-800">
+                        โควต้าที่จะได้รับคืน: +{formatDaysWithHours(roundLeaveDays(returnHoursInput / WORKING_HOURS_PER_DAY))}
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (
+                  returnModalLeave.durationType === 'half_morning' ||
+                  returnModalLeave.durationType === 'half_afternoon'
+                ) {
+                  return (
+                    <div className="rounded-lg bg-emerald-50 border border-emerald-200/75 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+                      ขอคืนวันลาครึ่งวันเต็มจำนวน: +0.5 วัน ({formatThaiDate(returnModalLeave.startDate, true)})
+                    </div>
+                  );
+                }
+
+                if (workingDates.length > 1) {
+                  return (
+                    <div className="space-y-2">
+                      <label className="block text-xs sm:text-sm font-semibold text-slate-700">
+                        เลือกวันที่กลับมาทำงาน / ไม่ได้ลาจริง{' '}
+                        <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {workingDates.map((d) => {
+                          const checked = returnSelectedDates.includes(d);
+                          return (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => {
+                                setReturnSelectedDates((prev) =>
+                                  prev.includes(d)
+                                    ? prev.filter((item) => item !== d)
+                                    : [...prev, d].sort()
+                                );
+                              }}
+                              className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition cursor-pointer flex items-center justify-between gap-2 ${
+                                checked
+                                  ? 'border-indigo-600 bg-indigo-50 text-indigo-900 ring-2 ring-indigo-500/15'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                              }`}
+                            >
+                              <span>{formatThaiDate(d, true)}</span>
+                              <span
+                                className={`h-4 w-4 rounded-md border flex items-center justify-center text-[10px] ${
+                                  checked
+                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {checked ? '✓' : ''}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="rounded-lg bg-emerald-50 border border-emerald-200/75 px-3 py-2 text-xs font-semibold text-emerald-800">
+                        โควต้าที่จะได้รับคืน: +{returnSelectedDates.length} วัน (เหลือใช้วันลาจริง{' '}
+                        {Math.max(
+                          0,
+                          roundLeaveDays(
+                            returnModalLeave.totalDays -
+                              returnSelectedDates.length
+                          )
+                        )}{' '}
+                        วัน)
+                      </div>
+                    </div>
+                  );
+                }
+
+                // Single full day leave: return 1 day or 0.5 day
+                return (
+                  <div className="space-y-2">
+                    <label className="block text-xs sm:text-sm font-semibold text-slate-700">
+                      จำนวนวันลาที่ต้องการขอคืน
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[0.5, 1]
+                        .filter((v) => v <= returnModalLeave.totalDays)
+                        .map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setReturnDaysInput(val)}
+                            className={`rounded-xl border py-2.5 px-3 text-xs font-semibold transition cursor-pointer ${
+                              returnDaysInput === val
+                                ? 'border-indigo-600 bg-indigo-50 text-indigo-900 ring-2 ring-indigo-500/15'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                            }`}
+                          >
+                            {val === 1
+                              ? 'คืนเต็มวัน (+1 วัน)'
+                              : 'คืนครึ่งวัน (+0.5 วัน)'}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Reason */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="return-leave-reason"
+                  className="block text-xs sm:text-sm font-semibold text-slate-700"
+                >
+                  เหตุผลการขอคืนวันลา <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  id="return-leave-reason"
+                  rows={3}
+                  value={returnReason}
+                  onChange={(e) => {
+                    setReturnReason(e.target.value);
+                    if (returnError) setReturnError(null);
+                  }}
+                  placeholder="เช่น เสร็จธุระก่อนกำหนด วันที่ 2 จึงกลับมาปฏิบัติงานตามปกติ"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-600 focus:ring-4 focus:ring-indigo-500/10 focus:outline-hidden resize-none transition"
+                  required
+                />
+              </div>
+
+              <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={Boolean(processingId)}
+                  onClick={() => setReturnModalLeave(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer min-h-[42px]"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(processingId)}
+                  className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 text-xs sm:text-sm font-semibold transition cursor-pointer shadow-xs disabled:opacity-50 min-h-[42px] flex items-center justify-center gap-2"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>
+                    {processingId ? 'กำลังส่งคำขอ...' : 'ยืนยันส่งคำขอคืนวันลา'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

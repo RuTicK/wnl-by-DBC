@@ -581,7 +581,7 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
     expect(calendarHtml).toContain('ไม่มีรายการวันลาในวันนี้');
     expect(calendarContent).not.toContain('เหตุผลส่วนตัว (ซ่อนข้อมูลสำหรับเพื่อนร่วมแผนกตาม PDPA)');
 
-    // HrDashboardView chart and KPIs should show 3 requestable leave types and exclude offsite/wfh/wfa from approvedDays KPI & quota table
+    // HrDashboardView chart and KPIs should show 4 requestable leave types (sick, personal, vacation, wfh) and exclude offsite/wfa from approvedDays KPI & quota table
     const dashboardHtml = renderToStaticMarkup(
       <HrDashboardView
         currentUser={hrUser}
@@ -592,7 +592,7 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
         onNavigateToApprovals={() => {}}
       />
     );
-    expect(dashboardHtml).toContain('แสดงจำนวนวันแยกตามประเภทการลาทั้ง 3 ประเภทในแต่ละเดือน');
+    expect(dashboardHtml).toContain('แสดงจำนวนวันแยกตามประเภทการลาทั้ง 4 ประเภทในแต่ละเดือน');
     expect(dashboardHtml).not.toContain('แสดงจำนวนวันแยกตามประเภททั้ง 6 ประเภทในแต่ละเดือน');
     expect(dashboardHtml).not.toContain('WFA');
     expect(dashboardHtml).not.toContain('bg-teal-50/60 text-teal-800');

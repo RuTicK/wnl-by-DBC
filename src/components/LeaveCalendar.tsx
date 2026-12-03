@@ -16,8 +16,11 @@ import {
 } from 'lucide-react';
 import {
   DURATION_TYPE_META,
+  formatDaysWithHours,
+  formatDurationLabel,
   formatThaiDate,
   getBangkokNow,
+  getManagedDepartmentsForUser,
   LEAVE_TYPE_META,
   REQUESTABLE_LEAVE_TYPES,
   STATUS_META,
@@ -90,14 +93,43 @@ export default function LeaveCalendar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewAttachment]);
 
+  const managedDepartments = useMemo(
+    () => getManagedDepartmentsForUser(currentUser),
+    [currentUser]
+  );
+  const canFilterAllDepartments =
+    currentUser.role === 'admin' ||
+    currentUser.role === 'hr' ||
+    currentUser.role === 'c_level';
+  const showDeptFilter =
+    canFilterAllDepartments ||
+    (currentUser.role === 'manager' && managedDepartments.length > 1);
+
   const departments = useMemo(() => {
+    if (!canFilterAllDepartments && currentUser.role === 'manager') {
+      return managedDepartments;
+    }
     const set = new Set<string>(COMPANY_DEPARTMENTS);
     for (const l of leaves) {
       const dept = (l.department || '').trim();
       if (dept) set.add(dept);
     }
     return Array.from(set);
-  }, [leaves]);
+  }, [leaves, canFilterAllDepartments, currentUser.role, managedDepartments]);
+
+  const isDateReturnedForLeave = (l: LeaveRequest, dateStr: string): boolean => {
+    // กรณีลารายชั่วโมงที่ยังมีชั่วโมงลาคงเหลืออยู่ (คืนเพียงบางชั่วโมง) วันนั้นยังคงแสดงในปฏิทิน
+    if (l.durationType === 'hourly' && l.totalDays > 0) {
+      return false;
+    }
+    if (
+      l.returnRequest?.status === 'approved' &&
+      Array.isArray(l.returnRequest.returnDates)
+    ) {
+      return l.returnRequest.returnDates.includes(dateStr);
+    }
+    return false;
+  };
 
   const holidayMap = useMemo(() => {
     const map = new Map<string, Holiday>();
@@ -157,12 +189,15 @@ export default function LeaveCalendar({
       const isWeekend = dow === 0 || dow === 6;
       const holiday = holidayMap.get(dateStr);
 
-      // แสดงใบลาเฉพาะในวันทำงาน (ไม่แสดงทับวันเสาร์-อาทิตย์ หรือวันหยุดนักขัตฤกษ์)
+      // แสดงใบลาเฉพาะในวันทำงาน (ไม่แสดงทับวันเสาร์-อาทิตย์ วันหยุดนักขัตฤกษ์ หรือวันที่ได้รับอนุมัติคืนวันลาแล้ว)
       const dayLeaves =
         isWeekend || holiday
           ? []
           : filteredLeaves.filter(
-              (l) => l.startDate <= dateStr && l.endDate >= dateStr
+              (l) =>
+                l.startDate <= dateStr &&
+                l.endDate >= dateStr &&
+                !isDateReturnedForLeave(l, dateStr)
             );
 
       cells.push({
@@ -187,7 +222,10 @@ export default function LeaveCalendar({
       isWeekend || holiday
         ? []
         : filteredLeaves.filter(
-            (l) => l.startDate <= selectedDate && l.endDate >= selectedDate
+            (l) =>
+              l.startDate <= selectedDate &&
+              l.endDate >= selectedDate &&
+              !isDateReturnedForLeave(l, selectedDate)
           );
 
     return {
@@ -292,9 +330,7 @@ export default function LeaveCalendar({
             {/* Row 2: Compact Filter Controls (+ Mobile Action Buttons) */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="grid grid-cols-1 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-                {(currentUser.role === 'admin' ||
-                  currentUser.role === 'hr' ||
-                  currentUser.role === 'c_level') && (
+                {showDeptFilter && (
                   <div className="relative flex items-center bg-slate-50/70 border border-slate-200/80 rounded-xl min-h-[38px] sm:min-h-[36px] hover:border-slate-300 focus-within:border-[#0066FF] focus-within:bg-white transition">
                     <Building2 className="h-3.5 w-3.5 text-slate-400 pointer-events-none absolute left-2.5" />
                     <select
@@ -303,7 +339,9 @@ export default function LeaveCalendar({
                       className="w-full sm:w-auto appearance-none bg-transparent pl-8 pr-7 py-1.5 font-semibold text-slate-700 focus:outline-hidden cursor-pointer text-xs"
                       aria-label="กรองตามแผนก"
                     >
-                      <option value="ALL">ทุกแผนก</option>
+                      <option value="ALL">
+                        {canFilterAllDepartments ? 'ทุกแผนก' : 'ทุกแผนกที่ดูแล'}
+                      </option>
                       {departments.map((d) => (
                         <option key={d} value={d}>
                           {d}
@@ -366,6 +404,9 @@ export default function LeaveCalendar({
             </span>
             <span className="inline-flex items-center gap-1.5 shrink-0">
               <span className="h-2 w-2 rounded-full bg-sky-500" /> พักร้อน
+            </span>
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              <span className="h-2 w-2 rounded-full bg-[#0066FF]" /> WFH
             </span>
             <span className="inline-flex items-center gap-1.5 shrink-0">
               <span className="h-2 w-2 rounded-full bg-emerald-500" /> วันหยุด
@@ -481,17 +522,19 @@ export default function LeaveCalendar({
                             className={`truncate rounded-md border px-1.5 py-0.5 text-[11px] font-medium flex items-center justify-between gap-1 ${
                               typeMeta.badgeClass
                             } ${isPending ? 'border-dashed opacity-80' : ''}`}
-                            title={`${lv.userName} (${typeMeta.label} - ${
-                              DURATION_TYPE_META[lv.durationType].shortLabel
-                            })`}
+                            title={`${lv.userName} (${typeMeta.label} - ${formatDurationLabel(lv, true)})`}
                           >
                             <span className="truncate font-semibold">
                               {lv.userName.split(' ')[0]}
                             </span>
                             <span className="shrink-0 text-[10px] opacity-80 hidden md:inline">
                               {lv.durationType === 'full'
-                                ? typeMeta.shortLabel
-                                : DURATION_TYPE_META[lv.durationType].shortLabel}
+                                ? lv.totalDays > 0 && lv.totalDays < 1
+                                  ? `${lv.totalDays} วัน`
+                                  : typeMeta.shortLabel
+                                : lv.durationType === 'hourly'
+                                  ? `${lv.leaveHours || Math.max(1, Math.round(lv.totalDays * 8))} ชม.`
+                                  : DURATION_TYPE_META[lv.durationType].shortLabel}
                             </span>
                           </div>
                         );
@@ -618,9 +661,6 @@ export default function LeaveCalendar({
                 {selectedDayInfo.dayLeaves.map((lv) => {
                   const typeMeta =
                     LEAVE_TYPE_META[lv.leaveType] || LEAVE_TYPE_META.vacation;
-                  const durMeta =
-                    DURATION_TYPE_META[lv.durationType] ||
-                    DURATION_TYPE_META.full;
                   const statusMeta =
                     STATUS_META[lv.status] || STATUS_META.pending_manager;
                   return (
@@ -647,7 +687,7 @@ export default function LeaveCalendar({
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
                         <span className="inline-flex items-center gap-1 rounded-md bg-white border border-slate-200/80 px-2 py-0.5 font-medium tabular-nums">
                           <Clock className="h-3 w-3 text-[#0066FF]" />
-                          {durMeta.label} (รวม {lv.totalDays} วัน)
+                          {formatDurationLabel(lv)} (รวม {formatDaysWithHours(lv.totalDays)})
                         </span>
                         <span
                           className={`rounded-md border px-2 py-0.5 font-semibold ${statusMeta.badgeClass}`}
@@ -694,8 +734,10 @@ export default function LeaveCalendar({
                               >
                                 <FileText className="h-3.5 w-3.5" />
                                 <span>
-                                  ดูรูปใบรับรองแพทย์ (
-                                  {lv.attachmentName || 'คลิกเพื่อขยาย'})
+                                  {lv.leaveType === 'sick'
+                                    ? 'ดูรูปใบรับรองแพทย์'
+                                    : 'ดูรูปหลักฐานแนบ'}{' '}
+                                  ({lv.attachmentName || 'คลิกเพื่อขยาย'})
                                 </span>
                               </button>
                             ) : (

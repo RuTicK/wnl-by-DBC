@@ -15,15 +15,20 @@ import {
   X,
 } from 'lucide-react';
 import {
+  addHoursToTime,
   calculateLeaveDays,
   calculateUserQuotaSummary,
   checkProbationLeaveEligibility,
   DURATION_TYPE_META,
+  formatDaysWithHours,
   formatThaiDate,
   getApprovalFlowLabel,
   getBangkokNow,
   LEAVE_TYPE_META,
   REQUESTABLE_LEAVE_TYPES,
+  roundLeaveDays,
+  validateHourlyTimeRange,
+  WORKING_HOURS_PER_DAY,
 } from '@/lib/leave-utils';
 import LeavePolicyModal from './LeavePolicyModal';
 import {
@@ -48,6 +53,9 @@ interface LeaveRequestModalProps {
     durationType: LeaveDuration;
     startDate: string;
     endDate: string;
+    leaveHours?: number;
+    startTime?: string;
+    endTime?: string;
     reason: string;
     locationDetail?: string;
     attachmentUrl?: string;
@@ -73,6 +81,9 @@ export default function LeaveRequestModal({
   const [durationType, setDurationType] = useState<LeaveDuration>('full');
   const [startDate, setStartDate] = useState<string>(initialDate || todayStr);
   const [endDate, setEndDate] = useState<string>(initialDate || todayStr);
+  const [leaveHours, setLeaveHours] = useState<number>(1);
+  const [startTime, setStartTime] = useState<string>('09:00');
+  const [endTime, setEndTime] = useState<string>('10:00');
   const [reason, setReason] = useState<string>('');
   const [attachmentUrl, setAttachmentUrl] = useState<string>('');
   const [attachmentName, setAttachmentName] = useState<string>('');
@@ -120,9 +131,22 @@ export default function LeaveRequestModal({
     }
   }, [durationType, startDate]);
 
+  // ลารายชั่วโมงใช้ได้เฉพาะลากิจ (personal) เท่านั้น
+  useEffect(() => {
+    if (leaveType !== 'personal' && durationType === 'hourly') {
+      setDurationType('full');
+    }
+  }, [leaveType, durationType]);
+
   const calcResult = useMemo(() => {
-    return calculateLeaveDays(startDate, endDate, durationType, holidays);
-  }, [startDate, endDate, durationType, holidays]);
+    return calculateLeaveDays(
+      startDate,
+      durationType === 'full' ? endDate : startDate,
+      durationType,
+      holidays,
+      durationType === 'hourly' ? leaveHours : undefined
+    );
+  }, [startDate, endDate, durationType, holidays, leaveHours]);
 
   const effectiveQuota = useMemo(() => {
     const targetYear = Number(startDate.slice(0, 4)) || myQuota.year;
@@ -256,9 +280,17 @@ export default function LeaveRequestModal({
       return;
     }
 
+    if (durationType === 'hourly') {
+      const timeCheck = validateHourlyTimeRange(leaveHours, startTime, endTime);
+      if (!timeCheck.valid) {
+        setError(timeCheck.error || 'ช่วงเวลาไม่ถูกต้อง');
+        return;
+      }
+    }
+
     if (isOverQuota) {
       setError(
-        `โควต้า${selectedQuota.label}ไม่เพียงพอ (ต้องการใช้ ${calcResult.totalDays} วัน แต่เหลือที่ขอได้ ${selectedQuota.availableAfterPending} วัน)`
+        `โควต้า${selectedQuota.label}ไม่เพียงพอ (ต้องการใช้ ${formatDaysWithHours(calcResult.totalDays)} แต่เหลือที่ขอได้ ${formatDaysWithHours(selectedQuota.availableAfterPending)})`
       );
       return;
     }
@@ -275,6 +307,13 @@ export default function LeaveRequestModal({
         durationType,
         startDate,
         endDate: durationType === 'full' ? endDate : startDate,
+        ...(durationType === 'hourly'
+          ? {
+              leaveHours,
+              startTime: startTime.trim() || undefined,
+              endTime: endTime.trim() || undefined,
+            }
+          : {}),
         reason: reason.trim(),
         attachmentUrl: attachmentUrl.trim() || undefined,
         attachmentName: attachmentName.trim() || undefined,
@@ -283,6 +322,10 @@ export default function LeaveRequestModal({
       if (!res.success) {
         setError(res.error || 'ไม่สามารถยื่นใบลาได้');
       } else {
+        setDurationType('full');
+        setLeaveHours(1);
+        setStartTime('09:00');
+        setEndTime('10:00');
         setReason('');
         setAttachmentUrl('');
         setAttachmentName('');
@@ -359,7 +402,7 @@ export default function LeaveRequestModal({
               <span className="font-medium">
                 ทดลองงาน 119 วัน (ผ่านโปร{' '}
                 {formatThaiDate(probationCheck.probation.passDate, true)}) —
-                ล็อก ลาพักร้อน
+                ล็อก ลาพักร้อน และ WFH
               </span>
             </div>
           )}
@@ -369,7 +412,7 @@ export default function LeaveRequestModal({
             <label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-2">
               1. เลือกประเภท ({effectiveQuota.year})
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {REQUESTABLE_LEAVE_TYPES.map((type) => {
                 const meta = LEAVE_TYPE_META[type];
                 const q = effectiveQuota.quotas[type];
@@ -389,9 +432,7 @@ export default function LeaveRequestModal({
                     key={type}
                     type="button"
                     onClick={() => setLeaveType(type)}
-                    className={`rounded-xl border p-3 sm:p-3.5 text-left transition cursor-pointer flex flex-col justify-between min-h-[78px] ${
-                      type === 'vacation' ? 'col-span-2 sm:col-span-1' : ''
-                    } ${
+                    className={`rounded-xl border p-3 sm:p-3.5 text-left transition cursor-pointer flex flex-col justify-between min-h-[82px] ${
                       isSelected
                         ? 'border-[#0066FF] bg-blue-50/50 ring-2 ring-blue-500/15'
                         : isLockedByProbation
@@ -401,7 +442,7 @@ export default function LeaveRequestModal({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="font-semibold text-slate-900 text-xs sm:text-sm leading-snug">
-                        {meta.label}
+                        {type === 'wfh' ? 'Work From Home (WFH)' : meta.label}
                       </span>
                       <span
                         className="h-2.5 w-2.5 rounded-full shrink-0 mt-1"
@@ -414,7 +455,7 @@ export default function LeaveRequestModal({
                           <Lock className="h-3 w-3" /> รอผ่านโปร
                         </span>
                       ) : q.isUnlimited ? (
-                        <span className="text-teal-700 font-semibold">
+                        <span className="text-blue-700 font-semibold">
                           ไม่จำกัด (ใช้ {q.usedDays}ว.)
                         </span>
                       ) : q.availableAfterPending <= 0 ? (
@@ -442,8 +483,8 @@ export default function LeaveRequestModal({
                 );
               })}
             </div>
-            <p className="mt-2 text-xs text-slate-400">
-              หมายเหตุ: การทำงานที่บ้าน (WFH พร้อมแนบลิงก์ Google Meet) และการทำงานนอกสถานที่ (พบลูกค้า/ออกบูธ) ไม่ต้องยื่นขออนุมัติล่วงหน้า สามารถกด Check-in (WFH / นอกสถานที่) ในหน้าลงเวลาเข้างานได้ทันที
+            <p className="mt-2 text-xs text-slate-400 leading-relaxed">
+              หมายเหตุ: WFH สามารถยื่นใบขออนุญาตล่วงหน้าพร้อมแนบหลักฐานได้ที่นี่ หรือหากมีเหตุฉุกเฉินกระทันหัน (เช่น รถเสีย) สามารถกด Check-in WFH พร้อมแนบลิงก์ Google Meet ในหน้าลงเวลาได้ทันที • สำหรับการทำงานนอกสถานที่ (พบลูกค้า/ออกบูธ) ให้กด Check-in นอกสถานที่ในหน้าลงเวลาโดยตรง
             </p>
           </div>
 
@@ -472,6 +513,7 @@ export default function LeaveRequestModal({
             {leaveType === 'personal' && (
               <ul className="space-y-1 text-slate-600 list-disc list-inside text-xs">
                 <li>ส่งใบลาแจ้งทางหัวหน้างานทราบ และได้รับการอนุมัติล่วงหน้าไม่น้อยกว่า <strong className="font-semibold text-slate-800">3 วันทำงาน</strong></li>
+                <li>สามารถ<strong className="font-semibold text-slate-800">ลากิจเป็นรายชั่วโมงได้ (1–7 ชม./วัน)</strong> เช่น ขอเข้าสาย 1 ชั่วโมง (คิด 1 วันทำงาน = 8 ชั่วโมง)</li>
                 <li>กรณีลาครบ 3 วันในปีนั้นๆ แล้ว มีเหตุหรือกิจที่ต้องลา ต้องได้รับการอนุมัติเป็นกรณีพิเศษจากผู้บริหาร</li>
               </ul>
             )}
@@ -482,16 +524,29 @@ export default function LeaveRequestModal({
                 <li>ในกรณีที่พนักงานใช้สิทธิหยุดพักผ่อนประจำปีไม่ครบตามสิทธิ <strong className="font-semibold text-slate-800">ไม่สามารถนำมาสะสมในปีถัดไปได้</strong></li>
               </ul>
             )}
+            {leaveType === 'wfh' && (
+              <ul className="space-y-1 text-slate-600 list-disc list-inside text-xs">
+                <li>รองรับ 2 รูปแบบ: <strong className="font-semibold text-slate-800">ยื่นใบขออนุญาต WFH พร้อมหลักฐาน/เหตุผล</strong> (ผ่านสายอนุมัติ) หรือ <strong className="font-semibold text-slate-800">กด Check-in WFH ทันที</strong> กรณีเหตุฉุกเฉินกระทันหัน (เช่น รถเสีย)</li>
+                <li>เปิดหน้าจอ <strong className="font-semibold text-slate-800">Google Meet</strong> ระหว่างเวลาการทำงานและติดต่อสื่อสารได้ตลอดเวลา</li>
+                <li>ไม่หักโควต้าวันลาประจำปี (ใช้ได้สำหรับพนักงานที่ผ่านทดลองงาน 119 วันแล้ว)</li>
+              </ul>
+            )}
           </div>
 
-          {/* 2. เลือกช่วงเวลาการลา (เต็มวัน / ครึ่งวันเช้า / ครึ่งวันบ่าย) */}
-          <div>
-            <label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-2">
+          {/* 2. เลือกช่วงเวลาการลา (เต็มวัน / ครึ่งวันเช้า / ครึ่งวันบ่าย / รายชั่วโมงสำหรับลากิจ) */}
+          <div className="space-y-3">
+            <label className="block text-xs sm:text-sm font-semibold text-slate-700">
               2. เลือกรูปแบบช่วงเวลา
             </label>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+            <div
+              className={`grid gap-1 rounded-xl bg-slate-100 p-1 ${
+                leaveType === 'personal' ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+              }`}
+            >
               {(
-                ['full', 'half_morning', 'half_afternoon'] as LeaveDuration[]
+                (leaveType === 'personal'
+                  ? ['full', 'half_morning', 'half_afternoon', 'hourly']
+                  : ['full', 'half_morning', 'half_afternoon']) as LeaveDuration[]
               ).map((dur) => {
                 const meta = DURATION_TYPE_META[dur];
                 const isSelected = durationType === dur;
@@ -512,6 +567,86 @@ export default function LeaveRequestModal({
                 );
               })}
             </div>
+
+            {/* Hourly Personal Leave Selector (1–7 ชม. + ช่วงเวลา) */}
+            {leaveType === 'personal' && durationType === 'hourly' && (
+              <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-4 space-y-3.5">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800">
+                      เลือกจำนวนชั่วโมงที่ต้องการลากิจ
+                    </span>
+                    <span className="font-semibold text-amber-800 tabular-nums">
+                      {leaveHours} ชม. = {roundLeaveDays(leaveHours / WORKING_HOURS_PER_DAY)} วัน
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                    {[1, 2, 3, 4, 5, 6, 7].map((hr) => {
+                      const active = leaveHours === hr;
+                      return (
+                        <button
+                          key={hr}
+                          type="button"
+                          onClick={() => {
+                            setLeaveHours(hr);
+                            const computedEnd = addHoursToTime(startTime, hr);
+                            if (computedEnd) setEndTime(computedEnd);
+                          }}
+                          className={`rounded-lg border py-2 px-1 text-xs font-bold transition cursor-pointer tabular-nums min-h-[38px] ${
+                            active
+                              ? 'border-[#0066FF] bg-[#0066FF] text-white shadow-xs'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50/60'
+                          }`}
+                        >
+                          {hr} ชม.
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="leave-start-time"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      ตั้งแต่เวลา (เช่น เข้าสาย 09:00)
+                    </label>
+                    <input
+                      id="leave-start-time"
+                      type="time"
+                      value={startTime}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        setStartTime(nextStart);
+                        const computedEnd = addHoursToTime(nextStart, leaveHours);
+                        if (computedEnd) setEndTime(computedEnd);
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0066FF] focus:outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="leave-end-time"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      ถึงเวลา
+                    </label>
+                    <input
+                      id="leave-end-time"
+                      type="time"
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0066FF] focus:outline-hidden"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-amber-900/80 leading-relaxed">
+                  ตัวอย่าง: ขอเข้าสาย 1 ชั่วโมง (09:00–10:00) ระบบจะหักโควต้าลากิจ 0.125 วัน (1 วันทำงาน = 8 ชั่วโมง)
+                </p>
+              </div>
+            )}
           </div>
 
           {/* 3. วันที่เริ่ม - วันที่สิ้นสุด */}
@@ -521,7 +656,11 @@ export default function LeaveRequestModal({
                 htmlFor="leave-start-date"
                 className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1.5"
               >
-                {durationType === 'full' ? 'วันที่เริ่ม' : 'วันที่ต้องการทำรายการครึ่งวัน'}
+                {durationType === 'full'
+                  ? 'วันที่เริ่ม'
+                  : durationType === 'hourly'
+                    ? 'วันที่ต้องการลารายชั่วโมง'
+                    : 'วันที่ต้องการทำรายการครึ่งวัน'}
               </label>
               <input
                 id="leave-start-date"
@@ -574,13 +713,17 @@ export default function LeaveRequestModal({
                   <Info className="h-3.5 w-3.5" />
                   คำนวณวันทำการสุทธิอัตโนมัติ
                 </span>
-                <div className="mt-1 flex items-baseline gap-2">
+                <div className="mt-1 flex items-baseline gap-2 flex-wrap">
                   <span className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
-                    สุทธิ {calcResult.isValid ? calcResult.totalDays : 0} วันทำการ
+                    {durationType === 'hourly' && calcResult.isValid
+                      ? `สุทธิ ${leaveHours} ชั่วโมง (${calcResult.totalDays} วัน)`
+                      : `สุทธิ ${calcResult.isValid ? calcResult.totalDays : 0} วันทำการ`}
                   </span>
                   {durationType !== 'full' && (
                     <span className="rounded-md bg-blue-100/80 text-blue-800 font-semibold px-2 py-0.5 text-[11px]">
-                      {DURATION_TYPE_META[durationType].label}
+                      {durationType === 'hourly'
+                        ? `${leaveHours} ชม.${startTime && endTime ? ` (${startTime}–${endTime})` : ''}`
+                        : DURATION_TYPE_META[durationType].label}
                     </span>
                   )}
                 </div>
@@ -636,8 +779,8 @@ export default function LeaveRequestModal({
                   <div>
                     โควต้า{selectedQuota.label}:{' '}
                     {selectedQuota.isUnlimited ? (
-                      <span className="text-teal-700 font-semibold">
-                        ไม่จำกัดโควต้า (บันทึกเวลาปฏิบัติงานหลังอนุมัติ)
+                      <span className="text-blue-700 font-semibold">
+                        ไม่จำกัดโควต้า (บันทึกและอนุมัติตามสายบังคับบัญชา)
                       </span>
                     ) : (
                       <>
@@ -647,9 +790,12 @@ export default function LeaveRequestModal({
                             isOverQuota ? 'text-rose-600' : 'text-emerald-700'
                           }`}
                         >
-                          {selectedQuota.availableAfterPending -
-                            calcResult.totalDays}{' '}
-                          วัน
+                          {formatDaysWithHours(
+                            roundLeaveDays(
+                              selectedQuota.availableAfterPending -
+                                calcResult.totalDays
+                            )
+                          )}
                         </strong>
                       </>
                     )}
@@ -673,26 +819,42 @@ export default function LeaveRequestModal({
               rows={3}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="ระบุเหตุผลการลา หรือ รายละเอียดงาน"
+              placeholder={
+                leaveType === 'wfh'
+                  ? 'ระบุเหตุผลการขออนุญาต WFH และแผนงานที่รับผิดชอบ'
+                  : durationType === 'hourly'
+                    ? 'เช่น ขอเข้าสาย 1 ชม. เนื่องจากติดธุระติดต่อธนาคารช่วงเช้า'
+                    : 'ระบุเหตุผลการลา หรือ รายละเอียดงาน'
+              }
               className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 hover:border-slate-300 focus:border-[#0066FF] focus:ring-4 focus:ring-blue-500/10 focus:outline-hidden leading-relaxed transition"
               required
             />
           </div>
 
-          {/* 5. แนบลิงก์ / รูปใบรับรองแพทย์ */}
+          {/* 5. แนบลิงก์ / รูปใบรับรองแพทย์ / หลักฐานประกอบ */}
           <div
             className={`rounded-xl border p-4 space-y-3 ${
               leaveType === 'sick'
                 ? 'border-rose-200/75 bg-rose-50/35'
-                : 'border-slate-200/75 bg-slate-50/60'
+                : leaveType === 'wfh'
+                  ? 'border-blue-200/75 bg-blue-50/35'
+                  : 'border-slate-200/75 bg-slate-50/60'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-xs sm:text-sm text-slate-700">
-                <FileText className="h-4 w-4 text-rose-500 shrink-0" />
+                <FileText
+                  className={`h-4 w-4 shrink-0 ${
+                    leaveType === 'wfh' ? 'text-[#0066FF]' : 'text-rose-500'
+                  }`}
+                />
                 <span>
-                  4. แนบรูปภาพหรือลิงก์ใบรับรองแพทย์ / เอกสารประกอบ{' '}
-                  {leaveType === 'sick' ? '(แนะนำสำหรับลาป่วย)' : '(ถ้ามี)'}
+                  4. แนบรูปภาพหรือลิงก์หลักฐาน / ใบรับรองแพทย์ / เอกสารประกอบ{' '}
+                  {leaveType === 'sick'
+                    ? '(แนะนำสำหรับลาป่วย)'
+                    : leaveType === 'wfh'
+                      ? '(แนะนำสำหรับขออนุญาต WFH)'
+                      : '(ถ้ามี)'}
                 </span>
               </div>
               {attachmentUrl && (
@@ -712,7 +874,7 @@ export default function LeaveRequestModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-blue-300 bg-white py-2.5 px-4 text-xs sm:text-sm font-semibold text-[#0066FF] hover:bg-blue-50/60 transition cursor-pointer min-h-[42px]">
                 <Upload className="h-4 w-4" />
-                <span>อัปโหลดรูปใบรับรองแพทย์ / เอกสาร</span>
+                <span>อัปโหลดรูปหลักฐาน / เอกสาร</span>
                 <input
                   type="file"
                   accept="image/*,.pdf"
@@ -773,7 +935,9 @@ export default function LeaveRequestModal({
             <span className="truncate tabular-nums">
               {submitting
                 ? 'กำลังส่งคำขอ...'
-                : `ส่งคำขอใบลา (${calcResult.totalDays} วัน)`}
+                : durationType === 'hourly'
+                  ? `ส่งคำขอใบลา (${leaveHours} ชม.)`
+                  : `ส่งคำขอใบลา (${calcResult.totalDays} วัน)`}
             </span>
           </button>
         </div>

@@ -388,7 +388,7 @@ export default function HrDashboardView({
                 <span>กราฟสรุปจำนวนวันลารายเดือน (ม.ค. - ธ.ค.)</span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                แสดงจำนวนวันแยกตามประเภทการลาทั้ง 3 ประเภทในแต่ละเดือน
+                แสดงจำนวนวันแยกตามประเภทการลาทั้ง {REQUESTABLE_LEAVE_TYPES.length} ประเภทในแต่ละเดือน
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500 font-medium shrink-0">
@@ -425,7 +425,7 @@ export default function HrDashboardView({
                       <div
                         style={{ height: `${heightPct}%` }}
                         className="w-full flex flex-col justify-end rounded-t-md overflow-hidden transition-all group-hover:brightness-95"
-                        title={`${m.label}: รวม ${m.total} วัน (ป่วย ${m.sick}, กิจ ${m.personal}, พักร้อน ${m.vacation})`}
+                        title={`${m.label}: รวม ${m.total} วัน (ป่วย ${m.sick}, กิจ ${m.personal}, พักร้อน ${m.vacation}, WFH ${m.wfh})`}
                       >
                         {REQUESTABLE_LEAVE_TYPES.map((t) =>
                           m[t] > 0 ? (

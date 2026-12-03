@@ -702,7 +702,7 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
       expect(vacAttempt.success).toBe(false);
       expect(vacAttempt.error).toContain('ทดลองงาน');
 
-      // WFH is check-in only (not a leave request) and also blocked during probation on check-in
+      // WFH leave request is blocked during probation (< 119 days), and also blocked on WFH check-in
       const wfhLeaveAttempt = await createLeaveRequest('EMP007', {
         leaveType: 'wfh',
         durationType: 'full',
@@ -711,7 +711,7 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
         reason: 'ขอ WFH ช่วงทดลองงาน',
       });
       expect(wfhLeaveAttempt.success).toBe(false);
-      expect(wfhLeaveAttempt.error).toContain('Check-in');
+      expect(wfhLeaveAttempt.error).toContain('ทดลองงาน');
 
       const wfhCheckInProbAttempt = await recordCheckIn('EMP007', {
         workLocation: 'wfh',
@@ -933,9 +933,9 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
         path.resolve(__dirname, '../storage.ts'),
         'utf-8'
       );
-      // Verify open-ended ranges including column P (managedDepartments) without 500/1000/5000 row caps
+      // Verify open-ended ranges including column P (managedDepartments) and Z (hourly/returnRequest) without 500/1000/5000 row caps
       expect(storageContent).toContain("'Users!A1:P'");
-      expect(storageContent).toContain("'LeaveRequests!A1:V'");
+      expect(storageContent).toContain("'LeaveRequests!A1:Z'");
       expect(storageContent).toContain("'Attendance!A1:I'");
       expect(storageContent).not.toContain('A2:O1000');
       expect(storageContent).not.toContain('A2:V5000');
@@ -2149,7 +2149,7 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
         expect(calls[0].body).toContain('Work From Home');
         expect(calls[0].body).toContain('https://meet.google.com/abc-defg-hij');
 
-        // 3. Offsite (พบลูกค้า) MUST trigger Google Chat notification
+        // 3. Offsite (พบลูกค้า) triggers Google Chat ONLY on final approval (NOT on create or step 1)
         const offsiteRes = await createLeaveRequest('EMP003', {
           leaveType: 'offsite',
           durationType: 'full',
@@ -2159,11 +2159,15 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
           reason: 'ประชุม Requirement ระบบใหม่',
         });
         expect(offsiteRes.success).toBe(true);
+        expect(calls.length).toBe(1); // still 1 (only from WFH check-in above)
+        await processLeaveAction('EMP002', offsiteRes.leave!.id, 'approve');
+        expect(calls.length).toBe(1); // still 1 after step 1
+        await processLeaveAction('EMP001', offsiteRes.leave!.id, 'approve');
         expect(calls.length).toBe(2);
         expect(calls[1].body).toContain('นอกสถานที่');
         expect(calls[1].body).toContain('บริษัท ลูกค้า ABC สาทร');
 
-        // 4. Sick leave request MUST trigger Google Chat notification
+        // 4. Sick leave request triggers Google Chat ONLY on final approval
         const sickRes = await createLeaveRequest('EMP003', {
           leaveType: 'sick',
           durationType: 'full',
@@ -2172,6 +2176,10 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
           reason: 'มีไข้สูง พบแพทย์',
         });
         expect(sickRes.success).toBe(true);
+        expect(calls.length).toBe(2);
+        await processLeaveAction('EMP002', sickRes.leave!.id, 'approve');
+        expect(calls.length).toBe(2);
+        await processLeaveAction('EMP001', sickRes.leave!.id, 'approve');
         expect(calls.length).toBe(3);
         expect(calls[2].body).toContain('ลาป่วย');
         expect(calls[2].body).toContain('สมชาย ใจดี');

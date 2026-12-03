@@ -25,6 +25,7 @@ import {
   formatThaiDate,
   getBangkokNow,
   getProbationInfo,
+  isLeaveActiveOnDate,
   LEAVE_TYPE_META,
   normalizeAndValidateMeetLink,
   ROLE_META,
@@ -33,6 +34,7 @@ import {
 import {
   AttendanceRecord,
   COMPANY_DEPARTMENTS,
+  Holiday,
   LeaveRequest,
   SafeUser,
   WorkLocationType,
@@ -44,6 +46,7 @@ interface AttendanceAndOfficeViewProps {
   users: SafeUser[];
   attendance: AttendanceRecord[];
   leaves: LeaveRequest[];
+  holidays?: Holiday[];
   onCheckIn: (payload: {
     date?: string;
     checkInTime?: string;
@@ -64,12 +67,17 @@ export default function AttendanceAndOfficeView({
   users,
   attendance,
   leaves,
+  holidays = [],
   onCheckIn,
   onCheckOut,
 }: AttendanceAndOfficeViewProps) {
   const todayStr = useMemo(() => {
     return getBangkokNow().dateStr;
   }, []);
+
+  // ก้อน "สถานะพนักงานรายวัน" และ "ลางาน & ยังไม่ลงเวลา" แสดงเฉพาะ HR และ Admin เท่านั้น
+  const canViewDailyStatusBoard =
+    currentUser.role === 'hr' || currentUser.role === 'admin';
 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
@@ -82,6 +90,10 @@ export default function AttendanceAndOfficeView({
     message: string;
   } | null>(null);
   const [mobileBoardTab, setMobileBoardTab] = useState<'office' | 'remote' | 'leaves'>('office');
+  const effectiveMobileBoardTab =
+    !canViewDailyStatusBoard && mobileBoardTab === 'leaves'
+      ? 'office'
+      : mobileBoardTab;
   const [isOffsiteModalOpen, setIsOffsiteModalOpen] = useState<boolean>(false);
   const [offsiteLocation, setOffsiteLocation] = useState<string>('');
   const [offsiteNote, setOffsiteNote] = useState<string>('');
@@ -163,12 +175,7 @@ export default function AttendanceAndOfficeView({
     const activeDayLeaves = leaves.filter(
       (l) =>
         (ENABLE_WFA || l.leaveType !== 'wfa') &&
-        (l.status === 'approved' ||
-          l.status === 'pending_hr' ||
-          l.status === 'pending_manager' ||
-          l.status === 'pending_c_level') &&
-        l.startDate <= selectedDate &&
-        l.endDate >= selectedDate
+        isLeaveActiveOnDate(l, selectedDate, holidays)
     );
 
     const filteredUsers = users.filter((u) => {
@@ -251,7 +258,7 @@ export default function AttendanceAndOfficeView({
       notCheckedIn,
       totalFiltered: filteredUsers.length,
     };
-  }, [users, attendance, leaves, selectedDate, deptFilter, searchQuery]);
+  }, [users, attendance, leaves, holidays, selectedDate, deptFilter, searchQuery]);
 
   const getElapsedDuration = (inTimeStr: string, outTimeStr?: string): string => {
     if (!inTimeStr) return '';
@@ -513,10 +520,20 @@ export default function AttendanceAndOfficeView({
         </div>
       )}
 
-      {/* Top Grid: Left = My Check-in/Check-out Card (5 cols), Right = Office Summary KPIs (7 cols) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-        {/* Left: My Check-in / Check-out Hero Card */}
-        <div className="xl:col-span-5 rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col justify-between space-y-5">
+      {/* Top Grid: HR/Admin = 2 cards (5/7 split); Non-HR/Admin = balanced full-width Check-in Hero Card */}
+      <div
+        className={
+          canViewDailyStatusBoard
+            ? 'grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch'
+            : 'space-y-5'
+        }
+      >
+        {/* Left / Main: My Check-in / Check-out Hero Card */}
+        <div
+          className={`${
+            canViewDailyStatusBoard ? 'xl:col-span-5' : ''
+          } rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col justify-between space-y-5`}
+        >
           <div className="space-y-4">
             {/* Header: Greeting + Live Clock */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -717,7 +734,9 @@ export default function AttendanceAndOfficeView({
                   className={`grid gap-2.5 sm:gap-3 ${
                     ENABLE_WFA
                       ? 'grid-cols-2'
-                      : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-2'
+                      : canViewDailyStatusBoard
+                        ? 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-2'
+                        : 'grid-cols-1 sm:grid-cols-3'
                   }`}
                 >
                   {/* 1. Office Button */}
@@ -751,7 +770,7 @@ export default function AttendanceAndOfficeView({
                     </div>
                   </button>
 
-                  {/* 2. WFH Button (opens WFH modal requiring Google Meet link) */}
+                  {/* 2. WFH Button (opens WFH modal requiring Google Meet link - instant emergency WFH) */}
                   <button
                     type="button"
                     disabled={submitting || !myProbation.passed}
@@ -783,7 +802,7 @@ export default function AttendanceAndOfficeView({
                           ? 'รอผ่านโปร 119 วัน'
                           : submitting
                             ? 'กำลังบันทึก...'
-                            : 'ทำงานที่บ้าน (แนบลิงก์ Meet)'}
+                            : 'กด WFH ทันที (แนบลิงก์ Meet)'}
                       </div>
                     </div>
                   </button>
@@ -794,7 +813,9 @@ export default function AttendanceAndOfficeView({
                     disabled={submitting}
                     onClick={handleOpenOffsiteModal}
                     className={`group rounded-xl border p-3.5 text-left transition min-h-[84px] flex flex-col justify-between active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed ${
-                      !ENABLE_WFA ? 'col-span-2 sm:col-span-1 xl:col-span-2' : ''
+                      !ENABLE_WFA && canViewDailyStatusBoard
+                        ? 'col-span-2 sm:col-span-1 xl:col-span-2'
+                        : ''
                     } ${
                       myTodayRecord?.workLocation === 'offsite'
                         ? 'border-teal-500 bg-teal-50/60 ring-2 ring-teal-500/15'
@@ -865,7 +886,8 @@ export default function AttendanceAndOfficeView({
           </div>
         </div>
 
-        {/* Right: Who's in Office Today Summary & Filters */}
+        {/* Right: Who's in Office Today Summary & Filters (HR & Admin ONLY) */}
+        {canViewDailyStatusBoard && (
         <div className="xl:col-span-7 rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
@@ -1053,9 +1075,69 @@ export default function AttendanceAndOfficeView({
             </div>
           </div>
         </div>
+        )}
       </div>
 
-      {/* Detailed Columns: Mobile Segmented Switcher & 3-Column Desktop View */}
+      {/* Compact Date & Search Toolbar for Non-HR/Admin (cleanly replaces hidden Daily Status card controls) */}
+      {!canViewDailyStatusBoard && (
+        <div className="rounded-2xl bg-white px-4 sm:px-5 py-3.5 border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Building2 className="h-4 w-4 text-[#0066FF] shrink-0" />
+              <span className="text-sm font-bold text-slate-900">
+                ตารางลงเวลาเข้างาน
+              </span>
+            </div>
+            <span className="text-xs font-medium text-slate-500">
+              {formatThaiDate(selectedDate)}
+            </span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                aria-label="เลือกวันที่ดูการลงเวลา"
+                className="rounded-xl border border-slate-200 bg-slate-50/70 hover:border-slate-300 px-3 py-2 text-base sm:text-xs font-semibold text-slate-800 focus:border-[#0066FF] focus:bg-white focus:outline-hidden min-h-[38px] flex-1 sm:flex-none transition"
+              />
+              {selectedDate !== todayStr && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayStr)}
+                  className="rounded-xl bg-blue-50 border border-blue-200/80 px-3 py-2 text-xs font-semibold text-[#0066FF] hover:bg-blue-100/80 cursor-pointer min-h-[38px] shrink-0 transition active:scale-95"
+                >
+                  วันนี้
+                </button>
+              )}
+            </div>
+
+            <div className="relative w-full sm:w-56">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ค้นหาชื่อ หรือ รหัสพนักงาน..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-8 py-2 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 hover:border-slate-300 focus:border-[#0066FF] focus:bg-white focus:outline-hidden min-h-[38px] transition"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="ล้างคำค้นหา"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Detailed Columns: Mobile Segmented Switcher & Desktop View (3 cols for HR/Admin, 2 cols for others) */}
       <div className="space-y-3">
         {/* Mobile/Tablet Segmented Switcher (< xl) */}
         <div className="xl:hidden flex items-center rounded-xl bg-slate-200/60 p-1 gap-1">
@@ -1063,7 +1145,7 @@ export default function AttendanceAndOfficeView({
             type="button"
             onClick={() => setMobileBoardTab('office')}
             className={`flex-1 py-2 px-2 text-center rounded-lg text-xs font-semibold transition min-h-[40px] flex items-center justify-center gap-1.5 cursor-pointer ${
-              mobileBoardTab === 'office'
+              effectiveMobileBoardTab === 'office'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-500 hover:text-slate-900'
             }`}
@@ -1076,7 +1158,7 @@ export default function AttendanceAndOfficeView({
             type="button"
             onClick={() => setMobileBoardTab('remote')}
             className={`flex-1 py-2 px-2 text-center rounded-lg text-xs font-semibold transition min-h-[40px] flex items-center justify-center gap-1.5 cursor-pointer ${
-              mobileBoardTab === 'remote'
+              effectiveMobileBoardTab === 'remote'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-500 hover:text-slate-900'
             }`}
@@ -1087,27 +1169,33 @@ export default function AttendanceAndOfficeView({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setMobileBoardTab('leaves')}
-            className={`flex-1 py-2 px-2 text-center rounded-lg text-xs font-semibold transition min-h-[40px] flex items-center justify-center gap-1.5 cursor-pointer ${
-              mobileBoardTab === 'leaves'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
-            <span className="truncate tabular-nums">
-              ลา/รอ ({dailyBoard.onLeave.length + dailyBoard.notCheckedIn.length})
-            </span>
-          </button>
+          {canViewDailyStatusBoard && (
+            <button
+              type="button"
+              onClick={() => setMobileBoardTab('leaves')}
+              className={`flex-1 py-2 px-2 text-center rounded-lg text-xs font-semibold transition min-h-[40px] flex items-center justify-center gap-1.5 cursor-pointer ${
+                effectiveMobileBoardTab === 'leaves'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
+              <span className="truncate tabular-nums">
+                ลา/รอ ({dailyBoard.onLeave.length + dailyBoard.notCheckedIn.length})
+              </span>
+            </button>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
+        <div
+          className={`grid grid-cols-1 gap-5 items-start ${
+            canViewDailyStatusBoard ? 'xl:grid-cols-3' : 'xl:grid-cols-2'
+          }`}
+        >
           {/* Column 1: ใครอยู่ Office บ้าง */}
           <div
             className={`${
-              mobileBoardTab === 'office' ? 'block' : 'hidden'
+              effectiveMobileBoardTab === 'office' ? 'block' : 'hidden'
             } xl:block rounded-2xl bg-white border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
           >
             <div className="border-b border-slate-100 px-4 sm:px-5 py-3.5 flex items-center justify-between">
@@ -1171,7 +1259,7 @@ export default function AttendanceAndOfficeView({
           {/* Column 2: ทำงานนอกสถานที่ (พบลูกค้า/ออกบูธ) & WFH */}
           <div
             className={`${
-              mobileBoardTab === 'remote' ? 'block' : 'hidden'
+              effectiveMobileBoardTab === 'remote' ? 'block' : 'hidden'
             } xl:block rounded-2xl bg-white border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
           >
             <div className="border-b border-slate-100 px-4 sm:px-5 py-3.5 flex items-center justify-between">
@@ -1308,10 +1396,11 @@ export default function AttendanceAndOfficeView({
             </div>
           </div>
 
-          {/* Column 3: ลางานวันนี้ & ยังไม่กด Check-in */}
+          {/* Column 3: ลางานวันนี้ & ยังไม่กด Check-in (HR & Admin ONLY) */}
+          {canViewDailyStatusBoard && (
           <div
             className={`${
-              mobileBoardTab === 'leaves' ? 'block' : 'hidden'
+              effectiveMobileBoardTab === 'leaves' ? 'block' : 'hidden'
             } xl:block rounded-2xl bg-white border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
           >
             <div className="border-b border-slate-100 px-4 sm:px-5 py-3.5 flex items-center justify-between">
@@ -1397,6 +1486,7 @@ export default function AttendanceAndOfficeView({
               )}
             </div>
           </div>
+          )}
         </div>
       </div>
 
@@ -1425,7 +1515,7 @@ export default function AttendanceAndOfficeView({
                     Check-in Work From Home (WFH)
                   </h3>
                   <p className="text-xs text-slate-500 truncate mt-0.5">
-                    ทำงานที่บ้าน • ต้องแนบลิงก์ Google Meet ทุกครั้ง
+                    กดลงเวลา WFH ทันที (กรณีฉุกเฉิน/เร่งด่วน) • แนบลิงก์ Google Meet
                   </p>
                 </div>
               </div>
@@ -1539,7 +1629,7 @@ export default function AttendanceAndOfficeView({
                   แจ้งเตือนเข้า Google Chat พร้อมลิงก์ Meet อัตโนมัติ
                 </div>
                 <p className="text-blue-900/85 leading-relaxed">
-                  เมื่อกดยืนยัน ระบบจะลงเวลา WFH พร้อมส่งลิงก์ Google Meet แจ้งเตือนเข้าห้องแชทบริษัททันที โดยไม่ต้องยื่นใบขออนุมัติล่วงหน้า
+                  เหมาะสำหรับกรณีฉุกเฉิน/กระทันหัน (เช่น รถเสีย) ระบบจะลงเวลา WFH พร้อมส่งลิงก์ Google Meet เข้าห้องแชททันที (หากวางแผนล่วงหน้า สามารถกดปุ่ม &ldquo;+ ยื่นใบลา&rdquo; เพื่อยื่นใบขออนุญาต WFH พร้อมแนบหลักฐานได้เช่นกัน)
                 </p>
               </div>
 

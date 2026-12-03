@@ -33,6 +33,7 @@ import {
   ROLE_META,
   WORK_LOCATION_META,
   checkApprovalPermission,
+  checkReturnApprovalPermission,
   getBangkokNow,
   getProbationInfo,
 } from '@/lib/leave-utils';
@@ -175,11 +176,13 @@ export default function HomePage() {
     setActiveTab('OFFICE');
   };
 
-  // จำนวนใบลาที่รอให้คนนี้กดอนุมัติจริงตามสาย 4 บทบาท (รองรับทั้งแผนกหลักและแผนกที่รักษาการ/ดูแลเพิ่มเติม)
+  // จำนวนใบลาและคำขอคืนวันลาที่รอให้คนนี้กดอนุมัติจริงตามสาย 4 บทบาท
   const pendingApprovalCount = useMemo(() => {
     if (!systemData || !currentUser || currentUser.role === 'employee') return 0;
     return systemData.leaves.filter(
-      (l) => checkApprovalPermission(l, currentUser).allowed
+      (l) =>
+        checkApprovalPermission(l, currentUser).allowed ||
+        checkReturnApprovalPermission(l, currentUser).allowed
     ).length;
   }, [systemData, currentUser]);
 
@@ -215,6 +218,9 @@ export default function HomePage() {
     durationType: LeaveDuration;
     startDate: string;
     endDate: string;
+    leaveHours?: number;
+    startTime?: string;
+    endTime?: string;
     reason: string;
     locationDetail?: string;
     attachmentUrl?: string;
@@ -262,6 +268,78 @@ export default function HomePage() {
       const data = await res.json();
       if (!res.ok) {
         return { success: false, error: data.error || 'ดำเนินการไม่สำเร็จ' };
+      }
+      await fetchDashboardData();
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาลองใหม่อีกครั้ง',
+      };
+    }
+  };
+
+  const handleRequestLeaveReturn = async (
+    leaveId: string,
+    payload: {
+      returnDays?: number;
+      returnHours?: number;
+      returnDates?: string[];
+      reason: string;
+    }
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!currentUser) return { success: false, error: 'กรุณาเข้าสู่ระบบ' };
+    try {
+      const res = await fetch('/api/leaves', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          leaveId,
+          action: 'request_return',
+          ...payload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data.error || 'ไม่สามารถยื่นคำขอคืนวันลาได้',
+        };
+      }
+      await fetchDashboardData();
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาลองใหม่อีกครั้ง',
+      };
+    }
+  };
+
+  const handleProcessLeaveReturnAction = async (
+    leaveId: string,
+    action: 'approve_return' | 'reject_return',
+    comment?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!currentUser) return { success: false, error: 'กรุณาเข้าสู่ระบบ' };
+    try {
+      const res = await fetch('/api/leaves', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          leaveId,
+          action,
+          comment,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data.error || 'ไม่สามารถดำเนินการกับคำขอคืนวันลาได้',
+        };
       }
       await fetchDashboardData();
       return { success: true };
@@ -1290,6 +1368,7 @@ export default function HomePage() {
             users={systemData.users}
             attendance={systemData.attendance || []}
             leaves={systemData.leaves}
+            holidays={systemData.holidays}
             onCheckIn={handleCheckIn}
             onCheckOut={handleCheckOut}
           />
@@ -1309,7 +1388,10 @@ export default function HomePage() {
           <ApprovalAndHistoryView
             currentUser={currentUser}
             leaves={systemData.leaves}
+            holidays={systemData.holidays}
             onProcessLeaveAction={handleProcessLeaveAction}
+            onRequestLeaveReturn={handleRequestLeaveReturn}
+            onProcessLeaveReturnAction={handleProcessLeaveReturnAction}
           />
         )}
 

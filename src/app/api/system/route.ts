@@ -17,6 +17,8 @@ import {
   getEffectiveGoogleClientId,
   getStorageMode,
   GoogleSheetsUnavailableError,
+  isEmailConfigured,
+  isValidAppBaseUrl,
   isValidGoogleChatWebhookUrl,
   saveRuntimeAppConfig,
 } from '@/lib/storage';
@@ -51,6 +53,7 @@ export async function GET(req: NextRequest) {
             publicPayload.googleChat2Configured = Boolean(
               getEffectiveGoogleChatWebhookUrl2()
             );
+            publicPayload.emailConfigured = isEmailConfigured();
           }
         } catch {
           // Non-fatal for config endpoint
@@ -186,6 +189,25 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (body.appBaseUrl !== undefined) {
+        if (typeof body.appBaseUrl !== 'string') {
+          return NextResponse.json(
+            { error: 'รูปแบบ APP_BASE_URL ไม่ถูกต้อง' },
+            { status: 400 }
+          );
+        }
+        const trimmedBase = body.appBaseUrl.trim();
+        if (trimmedBase && !isValidAppBaseUrl(trimmedBase)) {
+          return NextResponse.json(
+            {
+              error:
+                'APP_BASE_URL ต้องขึ้นต้นด้วย https:// หรือ http:// ที่ถูกต้อง (เช่น https://hr.dbcgroup.asia/)',
+            },
+            { status: 400 }
+          );
+        }
+      }
+
       saveRuntimeAppConfig({
         ...(body.googleClientId !== undefined
           ? { googleClientId: String(body.googleClientId).trim() }
@@ -215,6 +237,27 @@ export async function POST(req: NextRequest) {
         ...(body.googleChatWebhookUrl2 !== undefined
           ? { googleChatWebhookUrl2: String(body.googleChatWebhookUrl2).trim() }
           : {}),
+        ...(body.smtpHost !== undefined
+          ? { smtpHost: String(body.smtpHost).trim() }
+          : {}),
+        ...(body.smtpPort !== undefined && Number.isFinite(Number(body.smtpPort))
+          ? { smtpPort: Number(body.smtpPort) }
+          : {}),
+        ...(body.smtpSecure !== undefined
+          ? { smtpSecure: Boolean(body.smtpSecure) }
+          : {}),
+        ...(body.smtpUser !== undefined
+          ? { smtpUser: String(body.smtpUser).trim() }
+          : {}),
+        ...(body.smtpPass !== undefined
+          ? { smtpPass: String(body.smtpPass).trim() }
+          : {}),
+        ...(body.smtpFrom !== undefined
+          ? { smtpFrom: String(body.smtpFrom).trim() }
+          : {}),
+        ...(body.appBaseUrl !== undefined
+          ? { appBaseUrl: String(body.appBaseUrl).trim() }
+          : {}),
       });
       const appSheet = getEffectiveAppSheetConfig();
       return NextResponse.json({
@@ -223,6 +266,7 @@ export async function POST(req: NextRequest) {
         appsheetConfigured: appSheet.configured,
         googleChatConfigured: Boolean(getEffectiveGoogleChatWebhookUrl()),
         googleChat2Configured: Boolean(getEffectiveGoogleChatWebhookUrl2()),
+        emailConfigured: isEmailConfigured(),
         storageMode: getStorageMode(),
       });
     }

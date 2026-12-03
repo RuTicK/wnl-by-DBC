@@ -1,4 +1,5 @@
 import {
+  addHoursToTime,
   ALL_LEAVE_TYPES,
   areEmailsEquivalent,
   calculateLeaveDays,
@@ -7,6 +8,8 @@ import {
   checkApprovalPermission,
   checkProbationLeaveEligibility,
   checkRejectionPermission,
+  checkReturnApprovalPermission,
+  checkReturnRejectionPermission,
   COMPANY_EMAIL_DOMAINS,
   doesUserMatchEmail,
   DURATION_TYPE_META,
@@ -14,13 +17,19 @@ import {
   extractWfhMeetLinkAndNote,
   filterLeavesForViewer,
   findOverlappingLeave,
+  formatDaysWithHours,
+  formatDurationLabel,
   formatThaiDate,
   getAdditionalUserEmails,
   getBangkokNow,
   getCompanyAliasEmail,
+  getEffectiveWorkingDatesForLeave,
   getEquivalentEmails,
   getInitialLeaveStatus,
+  getNextApproversForLeave,
+  getNextApproversForReturn,
   getUserEmails,
+  hasPendingReturnRequest,
   isSuperAdminEmail,
   isSuperAdminUser,
   isValidEmailFormat,
@@ -29,18 +38,28 @@ import {
   parseDateUTC,
   parseEmailList,
   parseManagedDepartments,
+  roundLeaveDays,
   STANDARD_LEAVE_QUOTAS,
   SUPER_ADMIN_ALT_EMAIL,
   SUPER_ADMIN_EMAIL,
   SUPER_ADMIN_EMAILS,
+  validateHourlyTimeRange,
+  WORKING_HOURS_PER_DAY,
 } from './leave-utils';
+import {
+  sendLeaveApprovedRequesterEmail,
+  sendLeaveApproverNotificationEmail,
+  sendLeaveRejectedRequesterEmail,
+  sendLeaveReturnApprovedRequesterEmail,
+  sendLeaveReturnApproverNotificationEmail,
+  sendLeaveReturnRejectedRequesterEmail,
+} from './email';
 import {
   attendanceToAppSheetRow,
   attendanceToRow,
   DatabaseState,
   getDatabaseState,
   getEffectiveGoogleChatWebhookUrl,
-  getEffectiveGoogleChatWebhookUrl2,
   getEffectiveGoogleClientId,
   getStorageMode,
   holidayToAppSheetRow,
@@ -64,6 +83,7 @@ import {
   Holiday,
   LeaveDuration,
   LeaveRequest,
+  LeaveReturnStatus,
   LeaveType,
   Role,
   SafeUser,
@@ -120,11 +140,14 @@ function recalculateLeaveRequestsForHolidays(state: DatabaseState): LeaveRequest
   const updatedLeaves: LeaveRequest[] = [];
   for (const req of state.leaveRequests) {
     if (req.status === 'cancelled' || req.status === 'rejected') continue;
+    // ห้ามเขียนทับจำนวนวันของใบลาที่ผ่านการอนุมัติคืนวันลาไปแล้ว
+    if (req.returnRequest?.status === 'approved') continue;
     const calc = calculateLeaveDays(
       req.startDate,
       req.endDate,
       req.durationType,
-      state.holidays
+      state.holidays,
+      req.leaveHours
     );
     if (calc.isValid && calc.totalDays > 0 && req.totalDays !== calc.totalDays) {
       req.totalDays = calc.totalDays;
@@ -814,6 +837,9 @@ export interface CreateLeaveInput {
   durationType: LeaveDuration;
   startDate: string;
   endDate: string;
+  leaveHours?: number;
+  startTime?: string;
+  endTime?: string;
   reason: string;
   locationDetail?: string;
   attachmentUrl?: string;
@@ -858,7 +884,8 @@ export async function createLeaveRequest(
     if (
       durationType !== 'full' &&
       durationType !== 'half_morning' &&
-      durationType !== 'half_afternoon'
+      durationType !== 'half_afternoon' &&
+      durationType !== 'hourly'
     ) {
       return {
         success: false as const,
@@ -873,12 +900,41 @@ export async function createLeaveRequest(
       };
     }
 
-    if (leaveType === 'wfh') {
+    if (durationType === 'hourly' && leaveType !== 'personal') {
       return {
         success: false as const,
-        error:
-          'การทำงานที่บ้าน (WFH) ไม่ต้องยื่นใบขออนุมัติล่วงหน้า กรุณากด Check-in (WFH) พร้อมแนบลิงก์ Google Meet ในหน้าลงเวลาเข้างาน',
+        error: 'การลาเป็นรายชั่วโมงรองรับเฉพาะประเภท "ลากิจ" เท่านั้น',
       };
+    }
+
+    let cleanLeaveHours: number | undefined = undefined;
+    let cleanStartTime: string | undefined = undefined;
+    let cleanEndTime: string | undefined = undefined;
+
+    if (durationType === 'hourly') {
+      const hrs = Number(input.leaveHours);
+      if (!Number.isInteger(hrs) || hrs < 1 || hrs > 7) {
+        return {
+          success: false as const,
+          error:
+            'กรุณาระบุจำนวนชั่วโมงลากิจตั้งแต่ 1 ถึง 7 ชั่วโมง (หากลา 8 ชั่วโมงกรุณาเลือกแบบเต็มวัน)',
+        };
+      }
+      cleanLeaveHours = hrs;
+
+      const timeCheck = validateHourlyTimeRange(
+        hrs,
+        input.startTime,
+        input.endTime
+      );
+      if (!timeCheck.valid) {
+        return {
+          success: false as const,
+          error: timeCheck.error || 'ช่วงเวลาไม่ถูกต้อง',
+        };
+      }
+      cleanStartTime = timeCheck.startTime;
+      cleanEndTime = timeCheck.endTime;
     }
 
     const reason = (input.reason || '').trim();
@@ -895,11 +951,15 @@ export async function createLeaveRequest(
       };
     }
 
+    const effectiveEndDate =
+      durationType === 'full' ? input.endDate : input.startDate;
+
     const calc = calculateLeaveDays(
       input.startDate,
-      input.endDate,
+      effectiveEndDate,
       durationType,
-      state.holidays
+      state.holidays,
+      cleanLeaveHours
     );
 
     if (!calc.isValid || calc.totalDays <= 0) {
@@ -924,15 +984,20 @@ export async function createLeaveRequest(
       }
     }
 
-    // 2. ตรวจสอบวันลาซ้อนทับกับใบลาเดิม (เทียบเฉพาะวันทำการจริง)
+    // 2. ตรวจสอบวันลาซ้อนทับกับใบลาเดิม (เทียบเฉพาะวันทำการจริง และช่วงเวลารายชั่วโมง)
     const overlap = findOverlappingLeave(
       actor.id,
       input.startDate,
-      input.endDate,
+      effectiveEndDate,
       durationType,
       state.leaveRequests,
       undefined,
-      state.holidays
+      state.holidays,
+      {
+        leaveHours: cleanLeaveHours,
+        startTime: cleanStartTime,
+        endTime: cleanEndTime,
+      }
     );
 
     if (overlap) {
@@ -942,12 +1007,20 @@ export async function createLeaveRequest(
       };
     }
 
-    // 3. ตรวจสอบโควต้าคงเหลือแยกตามปีที่วันทำการตกอยู่ (ข้ามกรณี isUnlimited เช่น ทำงานนอกสถานที่)
+    // 3. ตรวจสอบโควต้าคงเหลือแยกตามปีที่วันทำการตกอยู่ (ข้ามกรณี isUnlimited เช่น WFH / ทำงานนอกสถานที่)
     const daysByYear = new Map<number, number>();
-    const dayWeight = durationType === 'full' ? 1 : 0.5;
+    const dayWeight =
+      durationType === 'full'
+        ? 1
+        : durationType === 'hourly'
+          ? calc.totalDays
+          : 0.5;
     for (const workDate of calc.workingDates) {
       const y = Number(workDate.slice(0, 4));
-      daysByYear.set(y, (daysByYear.get(y) || 0) + dayWeight);
+      daysByYear.set(
+        y,
+        roundLeaveDays((daysByYear.get(y) || 0) + dayWeight)
+      );
     }
 
     for (const [targetYear, neededDays] of daysByYear.entries()) {
@@ -962,7 +1035,7 @@ export async function createLeaveRequest(
       if (!typeQuota.isUnlimited && neededDays > typeQuota.availableAfterPending) {
         return {
           success: false as const,
-          error: `โควต้า${LEAVE_TYPE_META[leaveType].label}ไม่เพียงพอ (ต้องการใช้ ${neededDays} วันในปี ${targetYear} แต่เหลือที่ขอได้ ${typeQuota.availableAfterPending} วัน จากโควต้าทั้งหมด ${typeQuota.totalQuota} วัน)`,
+          error: `โควต้า${LEAVE_TYPE_META[leaveType].label}ไม่เพียงพอ (ต้องการใช้ ${formatDaysWithHours(neededDays)} ในปี ${targetYear} แต่เหลือที่ขอได้ ${formatDaysWithHours(typeQuota.availableAfterPending)} จากโควต้าทั้งหมด ${typeQuota.totalQuota} วัน)`,
         };
       }
     }
@@ -983,8 +1056,11 @@ export async function createLeaveRequest(
       leaveType,
       durationType,
       startDate: input.startDate,
-      endDate: input.endDate,
+      endDate: effectiveEndDate,
       totalDays: calc.totalDays,
+      ...(cleanLeaveHours !== undefined ? { leaveHours: cleanLeaveHours } : {}),
+      ...(cleanStartTime ? { startTime: cleanStartTime } : {}),
+      ...(cleanEndTime ? { endTime: cleanEndTime } : {}),
       reason,
       locationDetail: locationDetail || undefined,
       attachmentUrl: input.attachmentUrl?.trim() || undefined,
@@ -1024,12 +1100,24 @@ export async function createLeaveRequest(
     [leaveToAppSheetRow(lockedRes.leave)],
     lockedRes.actor.email
   );
-  if (isNotifiableLeaveType(lockedRes.leave.leaveType)) {
-    await sendGoogleChatLeaveNotification(
+
+  // แจ้งเตือนผู้อนุมัติขั้นที่ 1 ผ่านทาง Email (พร้อมลิงก์ https://hr.dbcgroup.asia/)
+  // หมายเหตุ: Google Chat แจ้งเตือนเฉพาะขั้นสุดท้ายที่อนุมัติแล้วเท่านั้น
+  const nextApprovers = getNextApproversForLeave(
+    lockedRes.leave,
+    lockedRes.usersSnapshot.map(toSafeUser)
+  );
+  if (nextApprovers.length > 0) {
+    const stepDesc =
+      lockedRes.leave.status === 'pending_manager'
+        ? `รอหัวหน้าฝ่าย (${lockedRes.leave.department || '-'}) อนุมัติขั้นที่ 1`
+        : lockedRes.leave.status === 'pending_c_level'
+          ? 'รอผู้บริหาร (C-Level) อนุมัติขั้นที่ 1'
+          : 'รอฝ่ายบุคคล (HR) อนุมัติขั้นสุดท้าย';
+    await sendLeaveApproverNotificationEmail(
       lockedRes.leave,
-      'created',
-      lockedRes.actor,
-      lockedRes.usersSnapshot
+      nextApprovers,
+      stepDesc
     );
   }
 
@@ -1124,38 +1212,32 @@ export async function sendGoogleChatLeaveNotification(
     | 'approved_step1'
     | 'approved_final'
     | 'rejected'
-    | 'cancelled',
+    | 'cancelled'
+    | 'return_approved_final',
   actor?: User,
-  allUsers?: User[]
+  _allUsers?: User[]
 ): Promise<{ sent: boolean; error?: string }> {
   if (!isNotifiableLeaveType(leave.leaveType)) {
     return { sent: false };
   }
 
-  // แชท 1 (GOOGLE_CHAT_WEBHOOK_URL): แจ้งเตือนทุกขั้นตอนของคำขอลา
-  // แชท 2 (GOOGLE_CHAT_WEBHOOK_URL_2): แจ้งเตือนเฉพาะขั้นสุดท้ายเมื่อ flow ถูกอนุมัติครบแล้ว (approved_final) เท่านั้น ไม่แจ้งเตือนขั้น 1
-  const targetWebhooks: string[] = [];
-  const webhook1 = getEffectiveGoogleChatWebhookUrl();
-  if (webhook1) {
-    targetWebhooks.push(webhook1);
-  }
-  if (eventType === 'approved_final') {
-    const webhook2 = getEffectiveGoogleChatWebhookUrl2();
-    if (webhook2) {
-      targetWebhooks.push(webhook2);
-    }
-  }
-
-  if (targetWebhooks.length === 0) {
+  // นโยบายใหม่: แจ้งเตือนเข้า Google Chat เฉพาะ "แชทแรก" (GOOGLE_CHAT_WEBHOOK_URL) เท่านั้น
+  // และแจ้งเฉพาะ "ขั้นสุดท้ายที่อนุมัติแล้ว" เท่านั้น (ขั้นตอนระหว่างทางแจ้งผ่าน Email)
+  if (
+    eventType !== 'approved_final' &&
+    eventType !== 'return_approved_final'
+  ) {
     return { sent: false };
   }
 
-  const isRemoteOrOffsite =
-    leave.leaveType === 'wfh' || leave.leaveType === 'offsite';
+  const webhook1 = getEffectiveGoogleChatWebhookUrl();
+  if (!webhook1) {
+    return { sent: false };
+  }
+
   const typeLabel =
     LEAVE_TYPE_META[leave.leaveType]?.label || leave.leaveType;
-  const durationLabel =
-    DURATION_TYPE_META[leave.durationType]?.label || leave.durationType;
+  const durationLabel = formatDurationLabel(leave);
   const dateRangeStr =
     leave.startDate === leave.endDate
       ? formatThaiDate(leave.startDate)
@@ -1163,51 +1245,34 @@ export async function sendGoogleChatLeaveNotification(
           leave.endDate
         )}`;
 
-  const headerMap: Record<typeof eventType, string> = {
-    created: isRemoteOrOffsite
-      ? '📢 *แจ้งเตือนคำขอปฏิบัติงานนอกสถานที่/WFH ใหม่ — วันนี้ลา by DBC*'
-      : '📢 *แจ้งเตือนคำขอลางานใหม่ — วันนี้ลา by DBC*',
-    approved_step1: '⏳ *อัปเดตสถานะคำขอ (อนุมัติขั้นที่ 1) — วันนี้ลา by DBC*',
-    approved_final: '✅ *อนุมัติคำขอเรียบร้อยแล้ว — วันนี้ลา by DBC*',
-    rejected: '❌ *ไม่อนุมัติคำขอ — วันนี้ลา by DBC*',
-    cancelled: '🚫 *ยกเลิกคำขอ — วันนี้ลา by DBC*',
-  };
-
-  let statusLine = '';
-  if (eventType === 'created') {
-    if (leave.status === 'pending_manager') {
-      statusLine = `🔔 *สถานะ:* รอหัวหน้าฝ่าย (${leave.department || '-'}) อนุมัติขั้นที่ 1`;
-    } else if (leave.status === 'pending_c_level') {
-      const targetCLevel = allUsers?.find(
-        (u) => u.id === leave.targetApproverId
-      );
-      statusLine = `🔔 *สถานะ:* รอผู้บริหาร ${
-        targetCLevel ? `(${targetCLevel.name})` : '(C-Level)'
-      } อนุมัติขั้นที่ 1`;
-    } else if (leave.status === 'pending_hr') {
-      statusLine = '🔔 *สถานะ:* รอฝ่ายบุคคล (HR) อนุมัติขั้นสุดท้าย';
-    } else if (leave.status === 'approved') {
-      statusLine = '✅ *สถานะ:* อนุมัติเรียบร้อยแล้ว';
-    }
-  } else if (eventType === 'approved_step1') {
-    statusLine = `✍️ *ผู้อนุมัติขั้นที่ 1:* ${actor?.name || '-'}\n🔔 *สถานะถัดไป:* รอฝ่ายบุคคล (HR) อนุมัติขั้นสุดท้าย`;
-  } else if (eventType === 'approved_final') {
-    statusLine = `✍️ *ผู้อนุมัติขั้นสุดท้าย:* ${actor?.name || '-'}\n✅ *สถานะ:* อนุมัติสมบูรณ์ (${leave.totalDays} วันทำการ)`;
-  } else if (eventType === 'rejected') {
-    statusLine = `✍️ *ผู้พิจารณา:* ${actor?.name || '-'}\n📝 *เหตุผลที่ไม่อนุมัติ:* ${
-      leave.rejectedBy?.reason || '-'
-    }`;
-  } else if (eventType === 'cancelled') {
-    statusLine = `✍️ *ยกเลิกโดย:* ${actor?.name || leave.userName}`;
+  if (eventType === 'return_approved_final' && leave.returnRequest) {
+    const ret = leave.returnRequest;
+    const returnDaysStr = formatDaysWithHours(ret.returnDays);
+    const returnDatesStr =
+      ret.returnDates && ret.returnDates.length > 0
+        ? ret.returnDates.map((d) => formatThaiDate(d, true)).join(', ')
+        : dateRangeStr;
+    const lines = [
+      '🔄 *อนุมัติคืนวันลาเรียบร้อยแล้ว — วันนี้ลา by DBC*',
+      '━━━━━━━━━━━━━━━━━━━━━━',
+      `👤 *พนักงาน:* ${leave.userName} (${leave.userId})`,
+      `🏢 *ฝ่าย/แผนก:* ${leave.department || '-'}`,
+      `📌 *ประเภท:* ${typeLabel} (#${leave.id})`,
+      `↩️ *คืนโควต้าวันลา:* +${returnDaysStr} (วันที่ขอคืน: ${returnDatesStr})`,
+      `💬 *เหตุผลการขอคืน:* ${ret.reason || '-'}`,
+      `✍️ *ผู้อนุมัติขั้นสุดท้าย:* ${actor?.name || '-'}`,
+      `✅ *สถานะ:* คืนโควต้าเรียบร้อยแล้ว (คงเหลือวันลาในใบนี้ ${formatDaysWithHours(leave.totalDays)})`,
+    ];
+    return postToGoogleChatWebhooks([webhook1], lines.join('\n'));
   }
 
   const lines = [
-    headerMap[eventType],
+    '✅ *อนุมัติคำขอเรียบร้อยแล้ว — วันนี้ลา by DBC*',
     '━━━━━━━━━━━━━━━━━━━━━━',
     `👤 *พนักงาน:* ${leave.userName} (${leave.userId})`,
     `🏢 *ฝ่าย/แผนก:* ${leave.department || '-'}`,
     `📌 *ประเภท:* ${typeLabel} (${durationLabel})`,
-    `📅 *ช่วงวันที่:* ${dateRangeStr} (รวม ${leave.totalDays} วันทำการ)`,
+    `📅 *ช่วงวันที่:* ${dateRangeStr} (รวม ${formatDaysWithHours(leave.totalDays)})`,
     ...(leave.locationDetail
       ? [`📍 *สถานที่/รายละเอียดงาน:* ${leave.locationDetail}`]
       : []),
@@ -1215,15 +1280,15 @@ export async function sendGoogleChatLeaveNotification(
     ...(leave.attachmentUrl
       ? [`📎 *เอกสารแนบ:* ${leave.attachmentName || 'แนบเอกสารประกอบแล้ว'}`]
       : []),
-    ...(statusLine ? [statusLine] : []),
+    `✍️ *ผู้อนุมัติขั้นสุดท้าย:* ${actor?.name || '-'}`,
+    `✅ *สถานะ:* อนุมัติสมบูรณ์ (${formatDaysWithHours(leave.totalDays)})`,
   ];
 
-  return postToGoogleChatWebhooks(targetWebhooks, lines.join('\n'));
+  return postToGoogleChatWebhooks([webhook1], lines.join('\n'));
 }
 
 /**
- * ส่งแจ้งเตือนการลงเวลา Work From Home (WFH) พร้อมลิงก์ Google Meet เข้า Google Chat ทันที
- * (ไม่ต้องยื่นใบขออนุมัติล่วงหน้า ส่งแจ้งเตือนทั้งแชท 1 และแชท 2)
+ * ส่งแจ้งเตือนการลงเวลา Work From Home (WFH) พร้อมลิงก์ Google Meet เข้า Google Chat แชทแรกทันที
  */
 export async function sendGoogleChatWfhCheckInNotification(
   record: AttendanceRecord,
@@ -1231,11 +1296,8 @@ export async function sendGoogleChatWfhCheckInNotification(
   meetLink?: string,
   extraNote?: string
 ): Promise<{ sent: boolean; error?: string }> {
-  const targetWebhooks = [
-    getEffectiveGoogleChatWebhookUrl(),
-    getEffectiveGoogleChatWebhookUrl2(),
-  ].filter(Boolean);
-  if (targetWebhooks.length === 0) {
+  const webhook1 = getEffectiveGoogleChatWebhookUrl();
+  if (!webhook1) {
     return { sent: false };
   }
 
@@ -1262,12 +1324,11 @@ export async function sendGoogleChatWfhCheckInNotification(
     '✅ *สถานะ:* เช็คอิน Work From Home เรียบร้อยแล้ว (ไม่ต้องรออนุมัติ)',
   ];
 
-  return postToGoogleChatWebhooks(targetWebhooks, lines.join('\n'));
+  return postToGoogleChatWebhooks([webhook1], lines.join('\n'));
 }
 
 /**
- * ส่งแจ้งเตือนการลงเวลาปฏิบัติงานนอกสถานที่เข้า Google Chat ทันที
- * (ไม่ผ่านขั้นตอนขออนุมัติล่วงหน้า รวมเข้ากับการ Check-in โดยตรง — ส่งแจ้งเตือนทั้งแชท 1 และแชท 2)
+ * ส่งแจ้งเตือนการลงเวลาปฏิบัติงานนอกสถานที่เข้า Google Chat แชทแรกทันที
  */
 export async function sendGoogleChatOffsiteCheckInNotification(
   record: AttendanceRecord,
@@ -1275,11 +1336,8 @@ export async function sendGoogleChatOffsiteCheckInNotification(
   locationName?: string,
   extraNote?: string
 ): Promise<{ sent: boolean; error?: string }> {
-  const targetWebhooks = [
-    getEffectiveGoogleChatWebhookUrl(),
-    getEffectiveGoogleChatWebhookUrl2(),
-  ].filter(Boolean);
-  if (targetWebhooks.length === 0) {
+  const webhook1 = getEffectiveGoogleChatWebhookUrl();
+  if (!webhook1) {
     return { sent: false };
   }
 
@@ -1314,7 +1372,7 @@ export async function sendGoogleChatOffsiteCheckInNotification(
     '✅ *สถานะ:* เช็คอินนอกสถานที่เรียบร้อยแล้ว (ไม่ต้องรออนุมัติ)',
   ];
 
-  return postToGoogleChatWebhooks(targetWebhooks, lines.join('\n'));
+  return postToGoogleChatWebhooks([webhook1], lines.join('\n'));
 }
 
 export async function processLeaveAction(
@@ -1339,6 +1397,7 @@ export async function processLeaveAction(
       return { success: false as const, error: 'ไม่พบใบลาที่ระบุ' };
     }
 
+    const requester = state.users.find((u) => u.id === leave.userId);
     const safeActor = toSafeUser(actor);
     const nowIso = new Date().toISOString();
 
@@ -1377,7 +1436,9 @@ export async function processLeaveAction(
         success: true as const,
         leave: { ...leave },
         actor: { ...actor },
+        requester: requester ? toSafeUser(requester) : undefined,
         usersSnapshot: [...state.users],
+        quotaOverview: undefined as EmployeeQuotaOverview | undefined,
         chatEvent: 'cancelled' as const,
       };
     }
@@ -1408,7 +1469,9 @@ export async function processLeaveAction(
         success: true as const,
         leave: { ...leave },
         actor: { ...actor },
+        requester: requester ? toSafeUser(requester) : undefined,
         usersSnapshot: [...state.users],
+        quotaOverview: undefined as EmployeeQuotaOverview | undefined,
         chatEvent: 'rejected' as const,
       };
     }
@@ -1462,11 +1525,26 @@ export async function processLeaveAction(
           items: [{ id: leave.id, row: leaveToRow(leave) }],
         },
       ]);
+
+      const targetYear =
+        Number(leave.startDate.slice(0, 4)) || getBangkokNow().year;
+      const quotaOverview =
+        leave.status === 'approved' && requester
+          ? calculateUserQuotaSummary(
+              toSafeUser(requester),
+              state.leaveRequests,
+              targetYear,
+              state.holidays
+            )
+          : undefined;
+
       return {
         success: true as const,
         leave: { ...leave },
         actor: { ...actor },
+        requester: requester ? toSafeUser(requester) : undefined,
         usersSnapshot: [...state.users],
+        quotaOverview,
         chatEvent:
           leave.status === 'approved'
             ? ('approved_final' as const)
@@ -1487,14 +1565,515 @@ export async function processLeaveAction(
     [leaveToAppSheetRow(lockedRes.leave)],
     lockedRes.actor.email
   );
-  if (isNotifiableLeaveType(lockedRes.leave.leaveType)) {
-    await sendGoogleChatLeaveNotification(
+
+  // แจ้งเตือนตามขั้นตอน Flow:
+  // 1) ขั้นที่ 1 อนุมัติแล้ว -> ส่ง Email ให้ผู้อนุมัติขั้นที่ 2 (HR) พร้อมลิงก์ https://hr.dbcgroup.asia/
+  // 2) ขั้นสุดท้ายอนุมัติแล้ว -> ส่ง Google Chat แชทแรก + ส่ง Email กลับผู้ส่งพร้อมโควต้าคงเหลือ
+  // 3) ไม่อนุมัติ -> ส่ง Email แจ้งผู้ส่ง
+  if (lockedRes.chatEvent === 'approved_step1') {
+    const nextApprovers = getNextApproversForLeave(
       lockedRes.leave,
-      lockedRes.chatEvent,
-      lockedRes.actor,
-      lockedRes.usersSnapshot
+      lockedRes.usersSnapshot.map(toSafeUser)
+    );
+    if (nextApprovers.length > 0) {
+      await sendLeaveApproverNotificationEmail(
+        lockedRes.leave,
+        nextApprovers,
+        'รอฝ่ายบุคคล (HR) อนุมัติขั้นที่ 2 (ขั้นสุดท้าย)',
+        lockedRes.actor
+      );
+    }
+  } else if (lockedRes.chatEvent === 'approved_final') {
+    if (isNotifiableLeaveType(lockedRes.leave.leaveType)) {
+      await sendGoogleChatLeaveNotification(
+        lockedRes.leave,
+        'approved_final',
+        lockedRes.actor,
+        lockedRes.usersSnapshot
+      );
+    }
+    if (lockedRes.requester && lockedRes.quotaOverview) {
+      await sendLeaveApprovedRequesterEmail(
+        lockedRes.leave,
+        lockedRes.requester,
+        lockedRes.quotaOverview,
+        lockedRes.actor
+      );
+    }
+  } else if (lockedRes.chatEvent === 'rejected' && lockedRes.requester) {
+    await sendLeaveRejectedRequesterEmail(
+      lockedRes.leave,
+      lockedRes.requester,
+      lockedRes.actor
     );
   }
+
+  return { success: true, leave: lockedRes.leave };
+}
+
+// ============================================================================
+// Leave Return / Quota Refund Request Service (ขอคืนวันลา)
+// ============================================================================
+
+export interface RequestLeaveReturnInput {
+  returnDays?: number;
+  returnHours?: number;
+  returnDates?: string[];
+  reason: string;
+}
+
+export async function requestLeaveReturn(
+  actorId: string,
+  leaveId: string,
+  input: RequestLeaveReturnInput
+): Promise<{
+  success: boolean;
+  leave?: LeaveRequest;
+  error?: string;
+}> {
+  const lockedRes = await withDatabaseLock(async () => {
+    const { state } = await getDatabaseState();
+    const actor = state.users.find((u) => u.id === actorId);
+    if (!actor) {
+      return { success: false as const, error: 'ไม่พบผู้ใช้งานในระบบ' };
+    }
+
+    const leave = state.leaveRequests.find((l) => l.id === leaveId);
+    if (!leave) {
+      return { success: false as const, error: 'ไม่พบใบลาที่ระบุ' };
+    }
+
+    if (leave.userId !== actor.id) {
+      return {
+        success: false as const,
+        error: 'เฉพาะเจ้าของใบลาเท่านั้นที่สามารถยื่นคำขอคืนวันลาได้',
+      };
+    }
+
+    if (leave.status !== 'approved') {
+      return {
+        success: false as const,
+        error: 'สามารถยื่นคำขอคืนวันลาได้เฉพาะใบลาที่ได้รับการอนุมัติแล้วเท่านั้น',
+      };
+    }
+
+    if (leave.totalDays <= 0) {
+      return {
+        success: false as const,
+        error: 'ใบลานี้ไม่มีจำนวนวันลาคงเหลือให้ขอคืนแล้ว',
+      };
+    }
+
+    if (hasPendingReturnRequest(leave)) {
+      return {
+        success: false as const,
+        error: 'ใบลานี้มีคำขอคืนวันลาที่อยู่ระหว่างรออนุมัติอยู่แล้ว',
+      };
+    }
+
+    if (leave.returnRequest?.status === 'approved') {
+      return {
+        success: false as const,
+        error: 'ใบลานี้ได้ดำเนินการอนุมัติคืนวันลาไปแล้ว',
+      };
+    }
+
+    const reason = (input.reason || '').trim();
+    if (!reason) {
+      return {
+        success: false as const,
+        error: 'กรุณาระบุเหตุผลการขอคืนวันลา (เช่น เสร็จธุระก่อนกำหนด กลับมาทำงานปกติ)',
+      };
+    }
+
+    let resolvedReturnDays = 0;
+    let resolvedReturnHours: number | undefined = undefined;
+    let resolvedReturnDates: string[] | undefined = undefined;
+
+    if (leave.durationType === 'hourly') {
+      const currentHours =
+        leave.leaveHours && leave.leaveHours > 0
+          ? leave.leaveHours
+          : Math.max(1, Math.round(leave.totalDays * WORKING_HOURS_PER_DAY));
+      const reqHours =
+        input.returnHours !== undefined
+          ? Number(input.returnHours)
+          : input.returnDays !== undefined
+            ? Math.round(Number(input.returnDays) * WORKING_HOURS_PER_DAY)
+            : 0;
+      if (!Number.isInteger(reqHours) || reqHours < 1 || reqHours > currentHours) {
+        return {
+          success: false as const,
+          error: `กรุณาระบุจำนวนชั่วโมงที่ต้องการขอคืนตั้งแต่ 1 ถึง ${currentHours} ชั่วโมง`,
+        };
+      }
+      resolvedReturnHours = reqHours;
+      resolvedReturnDays = roundLeaveDays(reqHours / WORKING_HOURS_PER_DAY);
+      // ระบุ returnDates เฉพาะกรณีคืนชั่วโมงลาทั้งหมดของวันนั้น (หากคืนแค่บางชั่วโมง วันนั้นยังคงมีชั่วโมงลาเหลืออยู่)
+      resolvedReturnDates = reqHours === currentHours ? [leave.startDate] : undefined;
+    } else if (
+      leave.durationType === 'half_morning' ||
+      leave.durationType === 'half_afternoon'
+    ) {
+      const reqDays =
+        input.returnDays !== undefined ? Number(input.returnDays) : 0.5;
+      if (Math.abs(reqDays - 0.5) > 0.001) {
+        return {
+          success: false as const,
+          error: 'การขอคืนวันลาครึ่งวันต้องระบุจำนวนที่ขอคืนเป็น 0.5 วัน',
+        };
+      }
+      resolvedReturnDays = 0.5;
+      resolvedReturnDates = [leave.startDate];
+    } else {
+      // Full day leave: รองรับการเลือกวันที่กลับมาทำงาน หรือระบุจำนวนวัน (0.5 / 1 / 2 ...)
+      const workingDates = getEffectiveWorkingDatesForLeave(
+        leave,
+        state.holidays
+      );
+      if (Array.isArray(input.returnDates) && input.returnDates.length > 0) {
+        const uniqueDates = Array.from(
+          new Set(input.returnDates.map((d) => String(d || '').trim()).filter(Boolean))
+        ).sort();
+        const invalidDates = uniqueDates.filter(
+          (d) => !workingDates.includes(d)
+        );
+        if (invalidDates.length > 0) {
+          return {
+            success: false as const,
+            error: `วันที่เลือกคืนไม่อยู่ในช่วงวันทำการของใบลานี้ (${invalidDates.join(', ')})`,
+          };
+        }
+        resolvedReturnDates = uniqueDates;
+        resolvedReturnDays = roundLeaveDays(uniqueDates.length);
+      } else {
+        const reqDays = roundLeaveDays(Number(input.returnDays));
+        if (
+          !Number.isFinite(reqDays) ||
+          reqDays <= 0 ||
+          reqDays > leave.totalDays
+        ) {
+          return {
+            success: false as const,
+            error: `กรุณาระบุจำนวนวันลาที่ต้องการขอคืนให้ถูกต้อง (สูงสุด ${leave.totalDays} วัน)`,
+          };
+        }
+        // ตรวจสอบว่าเป็นจำนวนเต็มวันหรือครึ่งวัน (ทวีคูณของ 0.5)
+        if (Math.abs(reqDays * 2 - Math.round(reqDays * 2)) > 0.001) {
+          return {
+            success: false as const,
+            error: 'จำนวนวันลาที่ขอคืนต้องเป็นจำนวนเต็มวัน หรือครึ่งวัน (0.5 วัน)',
+          };
+        }
+        resolvedReturnDays = reqDays;
+        const wholeReturnedDays = Math.floor(reqDays);
+        if (wholeReturnedDays >= 1 && workingDates.length >= wholeReturnedDays) {
+          // กรณีไม่ได้ระบุวันเจาะจง ให้คืนจากวันท้ายสุดย้อนกลับไป (เช่น จอง 2 วัน กลับมาทำงานวันที่ 2)
+          resolvedReturnDates = workingDates.slice(
+            workingDates.length - wholeReturnedDays
+          );
+        }
+      }
+    }
+
+    if (resolvedReturnDays <= 0 || resolvedReturnDays > leave.totalDays) {
+      return {
+        success: false as const,
+        error: `จำนวนวันลาที่ขอคืนต้องมากกว่า 0 และไม่เกิน ${leave.totalDays} วัน`,
+      };
+    }
+
+    const initialReturnStatus = getInitialLeaveStatus(
+      actor.role
+    ) as LeaveReturnStatus;
+
+    leave.returnRequest = {
+      requestedAt: new Date().toISOString(),
+      returnDays: resolvedReturnDays,
+      ...(resolvedReturnHours !== undefined
+        ? { returnHours: resolvedReturnHours }
+        : {}),
+      ...(resolvedReturnDates && resolvedReturnDates.length > 0
+        ? { returnDates: resolvedReturnDates }
+        : {}),
+      originalTotalDays: leave.totalDays,
+      originalStartDate: leave.startDate,
+      originalEndDate: leave.endDate,
+      reason,
+      status: initialReturnStatus,
+    };
+
+    await saveDatabaseState(state, [
+      {
+        type: 'upsertById',
+        tab: 'LeaveRequests',
+        items: [{ id: leave.id, row: leaveToRow(leave) }],
+      },
+    ]);
+
+    return {
+      success: true as const,
+      leave: { ...leave },
+      actor: { ...actor },
+      usersSnapshot: [...state.users],
+    };
+  });
+
+  if (!lockedRes.success) {
+    return { success: false, error: lockedRes.error };
+  }
+
+  await syncToAppSheetTable(
+    'LeaveRequests',
+    'Edit',
+    [leaveToAppSheetRow(lockedRes.leave)],
+    lockedRes.actor.email
+  );
+
+  // แจ้งเตือนผู้อนุมัติขั้นที่ 1 ผ่านทาง Email พร้อมลิงก์ https://hr.dbcgroup.asia/
+  const approvers = getNextApproversForReturn(
+    lockedRes.leave,
+    lockedRes.usersSnapshot.map(toSafeUser)
+  );
+  if (approvers.length > 0 && lockedRes.leave.returnRequest) {
+    const st = lockedRes.leave.returnRequest.status;
+    const stepDesc =
+      st === 'pending_manager'
+        ? `รอหัวหน้าฝ่าย (${lockedRes.leave.department || '-'}) อนุมัติคืนวันลาขั้นที่ 1`
+        : st === 'pending_c_level'
+          ? 'รอผู้บริหาร (C-Level) อนุมัติคืนวันลาขั้นที่ 1'
+          : 'รอฝ่ายบุคคล (HR) อนุมัติคืนวันลาขั้นสุดท้าย';
+    await sendLeaveReturnApproverNotificationEmail(
+      lockedRes.leave,
+      approvers,
+      stepDesc
+    );
+  }
+
+  return { success: true, leave: lockedRes.leave };
+}
+
+export async function processLeaveReturnAction(
+  actorId: string,
+  leaveId: string,
+  action: 'approve_return' | 'reject_return',
+  comment?: string
+): Promise<{
+  success: boolean;
+  leave?: LeaveRequest;
+  error?: string;
+}> {
+  const lockedRes = await withDatabaseLock(async () => {
+    const { state } = await getDatabaseState();
+    const actor = state.users.find((u) => u.id === actorId);
+    if (!actor) {
+      return { success: false as const, error: 'ไม่พบผู้ใช้งานในระบบ' };
+    }
+
+    const leave = state.leaveRequests.find((l) => l.id === leaveId);
+    if (!leave || !leave.returnRequest) {
+      return { success: false as const, error: 'ไม่พบคำขอคืนวันลาที่ระบุ' };
+    }
+
+    const requester = state.users.find((u) => u.id === leave.userId);
+    const safeActor = toSafeUser(actor);
+    const nowIso = new Date().toISOString();
+
+    if (action === 'reject_return') {
+      const perm = checkReturnRejectionPermission(leave, safeActor);
+      if (!perm.allowed) {
+        return { success: false as const, error: perm.error };
+      }
+
+      leave.returnRequest.status = 'rejected';
+      leave.returnRequest.rejectedBy = {
+        userId: actor.id,
+        userName: actor.name,
+        role: actor.role,
+        rejectedAt: nowIso,
+        reason: (comment || '').trim() || 'ไม่อนุมัติคำขอคืนวันลา',
+      };
+
+      await saveDatabaseState(state, [
+        {
+          type: 'upsertById',
+          tab: 'LeaveRequests',
+          items: [{ id: leave.id, row: leaveToRow(leave) }],
+        },
+      ]);
+
+      return {
+        success: true as const,
+        leave: { ...leave },
+        actor: { ...actor },
+        requester: requester ? toSafeUser(requester) : undefined,
+        usersSnapshot: [...state.users],
+        quotaOverview: undefined as EmployeeQuotaOverview | undefined,
+        outcome: 'rejected' as const,
+      };
+    }
+
+    if (action === 'approve_return') {
+      const perm = checkReturnApprovalPermission(leave, safeActor);
+      if (!perm.allowed || !perm.nextStatus || !perm.step) {
+        return {
+          success: false as const,
+          error: perm.error || 'ไม่มีสิทธิ์อนุมัติคำขอคืนวันลานี้',
+        };
+      }
+
+      if (perm.step === 'manager') {
+        leave.returnRequest.status = 'pending_hr';
+        leave.returnRequest.managerApproval = {
+          approvedBy: actor.id,
+          approvedByName: actor.name,
+          approvedAt: nowIso,
+          comment:
+            comment?.trim() || 'อนุมัติคืนวันลาขั้นที่ 1 (หัวหน้าแผนก)',
+        };
+      } else if (perm.step === 'c_level') {
+        leave.returnRequest.status = 'pending_hr';
+        leave.returnRequest.cLevelApproval = {
+          approvedBy: actor.id,
+          approvedByName: actor.name,
+          approvedAt: nowIso,
+          comment:
+            comment?.trim() || 'อนุมัติคืนวันลาขั้นที่ 1 (ผู้บริหาร C-Level)',
+        };
+      } else if (perm.step === 'hr') {
+        leave.returnRequest.status = 'approved';
+        leave.returnRequest.hrApproval = {
+          approvedBy: actor.id,
+          approvedByName: actor.name,
+          approvedAt: nowIso,
+          comment:
+            comment?.trim() || 'อนุมัติคืนวันลาขั้นที่ 2 (HR คืนโควต้าเรียบร้อยแล้ว)',
+        };
+
+        // หักจำนวนวันลาที่ขอคืนออกจากใบลา (คืนโควต้าอัตโนมัติ)
+        const nextTotalDays = roundLeaveDays(
+          Math.max(0, leave.totalDays - leave.returnRequest.returnDays)
+        );
+        leave.totalDays = nextTotalDays;
+
+        if (leave.durationType === 'hourly' && leave.leaveHours) {
+          const returnedHrs =
+            leave.returnRequest.returnHours ||
+            Math.round(leave.returnRequest.returnDays * WORKING_HOURS_PER_DAY);
+          const remainingHrs = Math.max(0, leave.leaveHours - returnedHrs);
+          leave.leaveHours = remainingHrs;
+          if (remainingHrs > 0 && leave.startTime) {
+            const nextEnd = addHoursToTime(leave.startTime, remainingHrs);
+            if (nextEnd) {
+              leave.endTime = nextEnd;
+            }
+          }
+        }
+
+        if (nextTotalDays <= 0) {
+          leave.status = 'cancelled';
+        } else if (
+          leave.durationType === 'full' &&
+          leave.returnRequest.returnDates &&
+          leave.returnRequest.returnDates.length > 0
+        ) {
+          const remainingDates = getEffectiveWorkingDatesForLeave(
+            leave,
+            state.holidays
+          );
+          if (remainingDates.length > 0) {
+            leave.startDate = remainingDates[0];
+            leave.endDate = remainingDates[remainingDates.length - 1];
+          }
+        }
+      }
+
+      await saveDatabaseState(state, [
+        {
+          type: 'upsertById',
+          tab: 'LeaveRequests',
+          items: [{ id: leave.id, row: leaveToRow(leave) }],
+        },
+      ]);
+
+      const isFinal = leave.returnRequest.status === 'approved';
+      const targetYear =
+        Number(leave.returnRequest.returnDates?.[0]?.slice(0, 4)) ||
+        Number(leave.startDate.slice(0, 4)) ||
+        getBangkokNow().year;
+      const quotaOverview =
+        isFinal && requester
+          ? calculateUserQuotaSummary(
+              toSafeUser(requester),
+              state.leaveRequests,
+              targetYear,
+              state.holidays
+            )
+          : undefined;
+
+      return {
+        success: true as const,
+        leave: { ...leave },
+        actor: { ...actor },
+        requester: requester ? toSafeUser(requester) : undefined,
+        usersSnapshot: [...state.users],
+        quotaOverview,
+        outcome: isFinal ? ('approved_final' as const) : ('approved_step1' as const),
+      };
+    }
+
+    return { success: false as const, error: 'คำสั่งไม่ถูกต้อง' };
+  });
+
+  if (!lockedRes.success) {
+    return { success: false, error: lockedRes.error };
+  }
+
+  await syncToAppSheetTable(
+    'LeaveRequests',
+    'Edit',
+    [leaveToAppSheetRow(lockedRes.leave)],
+    lockedRes.actor.email
+  );
+
+  if (lockedRes.outcome === 'approved_step1') {
+    const nextApprovers = getNextApproversForReturn(
+      lockedRes.leave,
+      lockedRes.usersSnapshot.map(toSafeUser)
+    );
+    if (nextApprovers.length > 0) {
+      await sendLeaveReturnApproverNotificationEmail(
+        lockedRes.leave,
+        nextApprovers,
+        'รอฝ่ายบุคคล (HR) อนุมัติคืนวันลาขั้นที่ 2 (ขั้นสุดท้าย)',
+        lockedRes.actor
+      );
+    }
+  } else if (lockedRes.outcome === 'approved_final') {
+    if (isNotifiableLeaveType(lockedRes.leave.leaveType)) {
+      await sendGoogleChatLeaveNotification(
+        lockedRes.leave,
+        'return_approved_final',
+        lockedRes.actor,
+        lockedRes.usersSnapshot
+      );
+    }
+    if (lockedRes.requester && lockedRes.quotaOverview) {
+      await sendLeaveReturnApprovedRequesterEmail(
+        lockedRes.leave,
+        lockedRes.requester,
+        lockedRes.quotaOverview,
+        lockedRes.actor
+      );
+    }
+  } else if (lockedRes.outcome === 'rejected' && lockedRes.requester) {
+    await sendLeaveReturnRejectedRequesterEmail(
+      lockedRes.leave,
+      lockedRes.requester,
+      lockedRes.actor
+    );
+  }
+
   return { success: true, leave: lockedRes.leave };
 }
 

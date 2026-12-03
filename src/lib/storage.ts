@@ -45,6 +45,13 @@ export interface RuntimeAppConfig {
   appsheetAccessKey?: string;
   googleChatWebhookUrl?: string;
   googleChatWebhookUrl2?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  smtpUser?: string;
+  smtpPass?: string;
+  smtpFrom?: string;
+  appBaseUrl?: string;
 }
 
 export type SheetTab = 'Users' | 'LeaveRequests' | 'Holidays' | 'Attendance';
@@ -256,6 +263,78 @@ export function getEffectiveGoogleChatWebhookUrl2(): string {
     normalizeWebhookEnvValue(cfg.googleChatWebhookUrl2) ||
     ''
   );
+}
+
+export const DEFAULT_APP_BASE_URL = 'https://hr.dbcgroup.asia/';
+
+export function isValidAppBaseUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface EffectiveEmailConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  appBaseUrl: string;
+  configured: boolean;
+}
+
+export function getEffectiveEmailConfig(): EffectiveEmailConfig {
+  const cfg = getRuntimeAppConfig();
+  const host = (process.env.SMTP_HOST?.trim() || cfg.smtpHost?.trim() || '');
+  const rawPort = process.env.SMTP_PORT?.trim() || (cfg.smtpPort ? String(cfg.smtpPort) : '');
+  const parsedPort = rawPort ? Number(rawPort) : 587;
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
+  const rawSecure = process.env.SMTP_SECURE?.trim().toLowerCase();
+  const secure =
+    rawSecure !== undefined && rawSecure !== ''
+      ? rawSecure === 'true' || rawSecure === '1'
+      : cfg.smtpSecure !== undefined
+        ? Boolean(cfg.smtpSecure)
+        : port === 465;
+  const user = (process.env.SMTP_USER?.trim() || cfg.smtpUser?.trim() || '');
+  const pass = (process.env.SMTP_PASS?.trim() || cfg.smtpPass?.trim() || '');
+  const from =
+    process.env.SMTP_FROM?.trim() ||
+    cfg.smtpFrom?.trim() ||
+    (user ? `"วันนี้ลา by DBC" <${user}>` : '');
+  const candidateBaseUrl =
+    process.env.APP_BASE_URL?.trim() || cfg.appBaseUrl?.trim() || '';
+  const rawBaseUrl = isValidAppBaseUrl(candidateBaseUrl)
+    ? candidateBaseUrl
+    : DEFAULT_APP_BASE_URL;
+  const appBaseUrl = rawBaseUrl.endsWith('/') ? rawBaseUrl : `${rawBaseUrl}/`;
+
+  return {
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    appBaseUrl,
+    configured: Boolean(host && user && pass),
+  };
+}
+
+export function isEmailConfigured(): boolean {
+  return getEffectiveEmailConfig().configured;
 }
 
 export function isGoogleSheetsConfigured(): boolean {
@@ -520,6 +599,10 @@ export const LEAVE_SHEET_HEADERS = [
   'rejectedByJson',
   'createdAt',
   'targetApproverId',
+  'leaveHours',
+  'startTime',
+  'endTime',
+  'returnRequestJson',
 ];
 
 export const MAX_SHEET_CELL_LENGTH = 49000;
@@ -552,6 +635,10 @@ export function leaveToRow(l: LeaveRequest): (string | number)[] {
     l.rejectedBy ? JSON.stringify(l.rejectedBy) : '',
     l.createdAt,
     l.targetApproverId || '',
+    l.leaveHours !== undefined && l.leaveHours > 0 ? l.leaveHours : '',
+    l.startTime || '',
+    l.endTime || '',
+    l.returnRequest ? JSON.stringify(l.returnRequest) : '',
   ];
 }
 
@@ -565,6 +652,18 @@ export function rowToLeave(row: string[]): LeaveRequest {
     }
   };
 
+  const parsedHours =
+    row[22] !== undefined && String(row[22]).trim() !== ''
+      ? Number(row[22])
+      : undefined;
+  const leaveHours =
+    parsedHours !== undefined && Number.isFinite(parsedHours) && parsedHours > 0
+      ? parsedHours
+      : undefined;
+  const startTime = (row[23] || '').trim() || undefined;
+  const endTime = (row[24] || '').trim() || undefined;
+  const returnRequest = safeParse(row[25]);
+
   return {
     id: row[0] || '',
     userId: row[1] || '',
@@ -576,6 +675,9 @@ export function rowToLeave(row: string[]): LeaveRequest {
     startDate: row[7] || '',
     endDate: row[8] || row[7] || '',
     totalDays: Number(row[9] ?? 1),
+    ...(leaveHours !== undefined ? { leaveHours } : {}),
+    ...(startTime ? { startTime } : {}),
+    ...(endTime ? { endTime } : {}),
     reason: row[10] || '',
     locationDetail: row[11] || undefined,
     attachmentUrl: row[12] || undefined,
@@ -586,6 +688,7 @@ export function rowToLeave(row: string[]): LeaveRequest {
     hrApproval: safeParse(row[17]),
     cLevelNotifiedAt: row[18] || undefined,
     rejectedBy: safeParse(row[19]),
+    ...(returnRequest ? { returnRequest } : {}),
     createdAt: row[20] || new Date().toISOString(),
     targetApproverId: row[21] || undefined,
   };
@@ -787,6 +890,21 @@ export function appSheetRowToLeave(row: Record<string, any>): LeaveRequest {
     ''
   ).toString().trim();
 
+  const rawHours = row.leaveHours ?? row.LeaveHours;
+  const parsedHours =
+    rawHours !== undefined && rawHours !== null && String(rawHours).trim() !== ''
+      ? Number(rawHours)
+      : undefined;
+  const leaveHours =
+    parsedHours !== undefined && Number.isFinite(parsedHours) && parsedHours > 0
+      ? parsedHours
+      : undefined;
+  const startTime = (row.startTime || row.StartTime || '').toString().trim() || undefined;
+  const endTime = (row.endTime || row.EndTime || '').toString().trim() || undefined;
+  const returnRequest = safeParse(
+    row.returnRequest || row.returnRequestJson || row.ReturnRequestJson
+  );
+
   return {
     id: (row.id || row.Id || row.ID || '').toString().trim(),
     userId: (row.userId || row.UserId || '').toString().trim(),
@@ -804,6 +922,9 @@ export function appSheetRowToLeave(row: Record<string, any>): LeaveRequest {
       ''
     ).toString().trim(),
     totalDays: Number(row.totalDays ?? row.TotalDays ?? 1),
+    ...(leaveHours !== undefined ? { leaveHours } : {}),
+    ...(startTime ? { startTime } : {}),
+    ...(endTime ? { endTime } : {}),
     reason: (row.reason || row.Reason || '').toString(),
     locationDetail: (row.locationDetail || row.LocationDetail || undefined)?.toString(),
     attachmentUrl: (row.attachmentUrl || row.AttachmentUrl || undefined)?.toString(),
@@ -827,6 +948,7 @@ export function appSheetRowToLeave(row: Record<string, any>): LeaveRequest {
     rejectedBy: safeParse(
       row.rejectedBy || row.rejectedByJson || row.RejectedByJson
     ),
+    ...(returnRequest ? { returnRequest } : {}),
     createdAt: (
       row.createdAt ||
       row.CreatedAt ||
@@ -947,9 +1069,9 @@ export const SHEET_TAB_CONFIG: Record<
   },
   LeaveRequests: {
     headers: LEAVE_SHEET_HEADERS,
-    lastCol: 'V',
-    fullRange: 'LeaveRequests!A1:V',
-    dataRange: 'LeaveRequests!A2:V',
+    lastCol: 'Z',
+    fullRange: 'LeaveRequests!A1:Z',
+    dataRange: 'LeaveRequests!A2:Z',
   },
   Holidays: {
     headers: HOLIDAY_SHEET_HEADERS,
@@ -1143,6 +1265,51 @@ function stripHeaderRow(rows: string[][]): string[][] {
   return rows;
 }
 
+function columnIndexToLetter(zeroBasedIndex: number): string {
+  let idx = zeroBasedIndex;
+  let letters = '';
+  while (idx >= 0) {
+    letters = String.fromCharCode((idx % 26) + 65) + letters;
+    idx = Math.floor(idx / 26) - 1;
+  }
+  return letters;
+}
+
+async function patchMissingTrailingHeaders(
+  sheets: GoogleSheetsClientLike,
+  spreadsheetId: string,
+  tabsWithRawRows: Array<{ tab: SheetTab; rawRows: string[][] }>
+): Promise<void> {
+  const headerPatches: Array<{ range: string; values: string[][] }> = [];
+  for (const { tab, rawRows } of tabsWithRawRows) {
+    if (rawRows.length === 0) continue;
+    const row0 = rawRows[0] || [];
+    const firstCell = String(row0[0] ?? '').trim().toLowerCase();
+    if (firstCell !== 'id') continue;
+    const expected = SHEET_TAB_CONFIG[tab].headers;
+    if (row0.length < expected.length) {
+      const startCol = columnIndexToLetter(row0.length);
+      const endCol = columnIndexToLetter(expected.length - 1);
+      headerPatches.push({
+        range: `${tab}!${startCol}1:${endCol}1`,
+        values: [expected.slice(row0.length)],
+      });
+    }
+  }
+  if (headerPatches.length === 0) return;
+  try {
+    await sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data: headerPatches,
+      },
+    });
+  } catch {
+    // Non-fatal: reading still works positionally even if header migration cannot write
+  }
+}
+
 async function readFromGoogleSheets(): Promise<DatabaseState> {
   await ensureGoogleSheetsStructure();
   const { sheets, spreadsheetId } = await getGoogleSheetsClient();
@@ -1166,18 +1333,18 @@ async function readFromGoogleSheets(): Promise<DatabaseState> {
       })`
     );
   }
-  const userRows = stripHeaderRow(
-    (valueRanges[0]?.values as string[][] | undefined) || []
-  ).filter((r) => Boolean(r[0]));
-  const leaveRows = stripHeaderRow(
-    (valueRanges[1]?.values as string[][] | undefined) || []
-  ).filter((r) => Boolean(r[0]));
-  const holidayRows = stripHeaderRow(
-    (valueRanges[2]?.values as string[][] | undefined) || []
-  ).filter((r) => Boolean(r[0]));
-  const attendanceRows = stripHeaderRow(
-    (valueRanges[3]?.values as string[][] | undefined) || []
-  ).filter((r) => Boolean(r[0]));
+  const rawUserRows = (valueRanges[0]?.values as string[][] | undefined) || [];
+  const rawLeaveRows = (valueRanges[1]?.values as string[][] | undefined) || [];
+  const rawHolidayRows = (valueRanges[2]?.values as string[][] | undefined) || [];
+  const rawAttendanceRows =
+    (valueRanges[3]?.values as string[][] | undefined) || [];
+
+  const userRows = stripHeaderRow(rawUserRows).filter((r) => Boolean(r[0]));
+  const leaveRows = stripHeaderRow(rawLeaveRows).filter((r) => Boolean(r[0]));
+  const holidayRows = stripHeaderRow(rawHolidayRows).filter((r) => Boolean(r[0]));
+  const attendanceRows = stripHeaderRow(rawAttendanceRows).filter((r) =>
+    Boolean(r[0])
+  );
 
   // Only seed initial state when ALL 4 tabs of the spreadsheet are genuinely brand-new & empty
   if (
@@ -1191,6 +1358,14 @@ async function readFromGoogleSheets(): Promise<DatabaseState> {
     await writeToGoogleSheets(initial);
     return initial;
   }
+
+  // Backward-compatible schema migration: auto-append newly added trailing header labels (e.g., W1:Z1 on LeaveRequests)
+  await patchMissingTrailingHeaders(sheets, spreadsheetId, [
+    { tab: 'Users', rawRows: rawUserRows },
+    { tab: 'LeaveRequests', rawRows: rawLeaveRows },
+    { tab: 'Holidays', rawRows: rawHolidayRows },
+    { tab: 'Attendance', rawRows: rawAttendanceRows },
+  ]);
 
   const state: DatabaseState = {
     users: userRows.map(rowToUser),

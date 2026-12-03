@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createLeaveRequest, processLeaveAction } from '@/lib/hr-service';
+import {
+  createLeaveRequest,
+  processLeaveAction,
+  processLeaveReturnAction,
+  requestLeaveReturn,
+} from '@/lib/hr-service';
 import { authenticateRequest } from '@/lib/session';
 import { GoogleSheetsUnavailableError } from '@/lib/storage';
 
@@ -31,6 +36,9 @@ export async function POST(req: NextRequest) {
       durationType,
       startDate,
       endDate,
+      leaveHours,
+      startTime,
+      endTime,
       reason,
       locationDetail,
       attachmentUrl,
@@ -42,6 +50,9 @@ export async function POST(req: NextRequest) {
       durationType,
       startDate,
       endDate,
+      leaveHours,
+      startTime,
+      endTime,
       reason,
       locationDetail,
       attachmentUrl,
@@ -93,7 +104,15 @@ export async function PATCH(req: NextRequest) {
         { status: 400 }
       );
     }
-    const { leaveId, action, comment } = body;
+    const {
+      leaveId,
+      action,
+      comment,
+      returnDays,
+      returnHours,
+      returnDates,
+      reason,
+    } = body;
 
     if (!leaveId || !action) {
       return NextResponse.json(
@@ -102,7 +121,25 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const res = await processLeaveAction(auth.user.id, leaveId, action, comment);
+    let res: { success: boolean; leave?: any; error?: string };
+    if (action === 'request_return') {
+      res = await requestLeaveReturn(auth.user.id, leaveId, {
+        returnDays,
+        returnHours,
+        returnDates,
+        reason: reason ?? comment ?? '',
+      });
+    } else if (action === 'approve_return' || action === 'reject_return') {
+      res = await processLeaveReturnAction(
+        auth.user.id,
+        leaveId,
+        action,
+        comment
+      );
+    } else {
+      res = await processLeaveAction(auth.user.id, leaveId, action, comment);
+    }
+
     if (!res.success) {
       return NextResponse.json({ error: res.error }, { status: 400 });
     }

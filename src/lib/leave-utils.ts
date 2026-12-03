@@ -6,6 +6,7 @@ import {
   LeaveDuration,
   LeaveQuotas,
   LeaveRequest,
+  LeaveReturnStatus,
   LeaveStatus,
   LeaveType,
   ProbationInfo,
@@ -25,21 +26,37 @@ export const ALL_LEAVE_TYPES: LeaveType[] = [
 ];
 
 /**
+ * จำนวนชั่วโมงทำงานมาตรฐานต่อวัน (ใช้คำนวณลากิจรายชั่วโมง: 1 ชม. = 1/8 = 0.125 วัน)
+ */
+export const WORKING_HOURS_PER_DAY = 8;
+
+/**
  * สวิตช์เปิด-ปิดระบบ Work From Anywhere (WFA) ชั่วคราว (ยังไม่ตกลงเงื่อนไขกับผู้บริหาร)
  * คง type และคอลัมน์ในฐานข้อมูลไว้เพื่อรองรับการเปิดใช้งานในอนาคตโดยไม่กระทบข้อมูลเดิม
  */
 export const ENABLE_WFA = false;
 
 /**
+ * ประเภทการลาที่มีโควต้าประจำปีชัดเจน (ใช้แสดงในแถบโควต้าและตารางสรุปโควต้า)
+ */
+export const QUOTA_TRACKED_LEAVE_TYPES: LeaveType[] = [
+  'sick',
+  'personal',
+  'vacation',
+];
+
+/**
  * รายการประเภทคำขอที่สามารถยื่นขออนุมัติผ่าน LeaveRequestModal ได้
- * - WFH (ทำงานที่บ้าน พร้อมแนบลิงก์ Google Meet) และ การทำงานนอกสถานที่ (offsite)
- *   รวมเข้าสู่ขั้นตอน Check-in โดยตรง ไม่ต้องยื่นใบขออนุมัติล่วงหน้า
- * - WFA (Work From Anywhere) ซ่อนไว้ชั่วคราว (ENABLE_WFA = false)
+ * - ลาป่วย (sick), ลากิจ (personal — รองรับรายชั่วโมง), ลาพักร้อน (vacation)
+ * - Work From Home (wfh): รองรับทั้ง 2 แบบ คือ ยื่นใบขออนุญาตล่วงหน้าพร้อมหลักฐาน และกด Check-in WFH ฉุกเฉินที่หน้าลงเวลาได้ทันที
+ * - การทำงานนอกสถานที่ (offsite): รวมเข้าสู่ขั้นตอน Check-in โดยตรง
+ * - WFA (Work From Anywhere): ซ่อนไว้ชั่วคราว (ENABLE_WFA = false)
  */
 export const REQUESTABLE_LEAVE_TYPES: LeaveType[] = [
   'sick',
   'personal',
   'vacation',
+  'wfh',
 ];
 
 /**
@@ -631,7 +648,170 @@ export const DURATION_TYPE_META: Record<
     shortLabel: 'ครึ่งบ่าย',
     daysWeight: 0.5,
   },
+  hourly: {
+    label: 'รายชั่วโมง (1–7 ชม.)',
+    shortLabel: 'รายชั่วโมง',
+    daysWeight: 1 / WORKING_HOURS_PER_DAY,
+  },
 };
+
+export const RETURN_STATUS_META: Record<
+  LeaveReturnStatus,
+  {
+    label: string;
+    shortLabel: string;
+    badgeClass: string;
+  }
+> = {
+  pending_manager: {
+    label: 'รอหัวหน้าอนุมัติคืนวันลา (ขั้น 1/2)',
+    shortLabel: 'รอหัวหน้าคืนวันลา',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200/80',
+  },
+  pending_c_level: {
+    label: 'รอ C-Level อนุมัติคืนวันลา (ขั้น 1/2)',
+    shortLabel: 'รอ C-Level คืนวันลา',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200/80',
+  },
+  pending_hr: {
+    label: 'รอ HR อนุมัติคืนวันลา (ขั้น 2/2)',
+    shortLabel: 'รอ HR คืนวันลา',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+  },
+  approved: {
+    label: 'อนุมัติคืนโควต้าวันลาแล้ว',
+    shortLabel: 'คืนวันลาแล้ว',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+  },
+  rejected: {
+    label: 'ไม่อนุมัติคำขอคืนวันลา',
+    shortLabel: 'ไม่อนุมัติคืนวันลา',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200/80',
+  },
+};
+
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function isValidTimeHHmm(raw?: string | null): boolean {
+  if (!raw) return false;
+  return TIME_HHMM_REGEX.test(raw.trim());
+}
+
+export function timeToMinutes(raw?: string | null): number | null {
+  if (!raw || !isValidTimeHHmm(raw)) return null;
+  const [h, m] = raw.trim().split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function addHoursToTime(startTime: string, hours: number): string {
+  const mins = timeToMinutes(startTime);
+  if (mins === null) return '';
+  const total = Math.min(23 * 60 + 59, mins + Math.round(hours * 60));
+  const h = String(Math.floor(total / 60)).padStart(2, '0');
+  const m = String(total % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+/**
+ * ตรวจสอบความสอดคล้องระหว่างจำนวนชั่วโมงลา (1-7 ชม.) กับช่วงเวลา startTime–endTime
+ * รองรับทั้งช่วงเวลาตรงตามชั่วโมงเป๊ะ และกรณีคร่อมพักเที่ยง 12:00–13:00 (+1 ชม. พักกลางวัน)
+ */
+export function validateHourlyTimeRange(
+  leaveHours: number,
+  startTime?: string | null,
+  endTime?: string | null
+): { valid: boolean; startTime?: string; endTime?: string; error?: string } {
+  const rawStart = (startTime || '').trim();
+  const rawEnd = (endTime || '').trim();
+  if (!rawStart && !rawEnd) {
+    return { valid: true };
+  }
+  if (!isValidTimeHHmm(rawStart) || !isValidTimeHHmm(rawEnd)) {
+    return {
+      valid: false,
+      error: 'รูปแบบเวลาไม่ถูกต้อง (กรุณาระบุเวลาเป็น HH:mm เช่น 09:00)',
+    };
+  }
+  const sMin = timeToMinutes(rawStart)!;
+  const eMin = timeToMinutes(rawEnd)!;
+  if (sMin >= eMin) {
+    return {
+      valid: false,
+      error: 'เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น',
+    };
+  }
+  const spanMin = eMin - sMin;
+  const expectedMin = Math.round(leaveHours * 60);
+  const crossesLunch = sMin <= 12 * 60 && eMin >= 13 * 60;
+  if (spanMin !== expectedMin && !(crossesLunch && spanMin === expectedMin + 60)) {
+    return {
+      valid: false,
+      error: `ช่วงเวลา ${rawStart}–${rawEnd} ไม่ตรงกับจำนวนชั่วโมงลากิจที่เลือก (${leaveHours} ชม.) กรุณาปรับเวลาให้สอดคล้องกัน`,
+    };
+  }
+  return { valid: true, startTime: rawStart, endTime: rawEnd };
+}
+
+export function roundLeaveDays(days: number): number {
+  if (!Number.isFinite(days)) return 0;
+  return Math.round(days * 1000) / 1000;
+}
+
+/**
+ * จัดรูปแบบตัวเลขวันลาให้กระชับ เช่น 2 -> "2", 0.5 -> "0.5", 0.125 -> "0.125"
+ */
+export function formatLeaveDaysNumber(days: number): string {
+  const rounded = roundLeaveDays(days);
+  return String(rounded);
+}
+
+/**
+ * แปลงจำนวนวันที่มีเศษชั่วโมงเป็นข้อความอ่านง่าย เช่น
+ * 2 -> "2 วัน", 0.5 -> "0.5 วัน", 0.125 -> "0.125 วัน (1 ชม.)", 2.875 -> "2.875 วัน (2 วัน 7 ชม.)"
+ */
+export function formatDaysWithHours(days: number): string {
+  const rounded = roundLeaveDays(Math.max(0, days));
+  const wholeDays = Math.floor(rounded);
+  const remHours = Math.round((rounded - wholeDays) * WORKING_HOURS_PER_DAY);
+  if (remHours === 0 || remHours === 4) {
+    return `${rounded} วัน`;
+  }
+  if (wholeDays === 0) {
+    return `${rounded} วัน (${remHours} ชม.)`;
+  }
+  return `${rounded} วัน (${wholeDays} วัน ${remHours} ชม.)`;
+}
+
+/**
+ * แสดงคำอธิบายช่วงเวลาของใบลา เช่น
+ * - full -> "เต็มวัน (1 วัน)"
+ * - hourly -> "รายชั่วโมง (1 ชม. • 09:00–10:00)" หรือ "รายชั่วโมง (2 ชม.)"
+ */
+export function formatDurationLabel(
+  req: Pick<LeaveRequest, 'durationType' | 'leaveHours' | 'startTime' | 'endTime' | 'totalDays'>,
+  short = false
+): string {
+  if (req.durationType === 'hourly') {
+    const hrs =
+      req.leaveHours && req.leaveHours > 0
+        ? req.leaveHours
+        : Math.max(1, Math.round((req.totalDays || 0.125) * WORKING_HOURS_PER_DAY));
+    const timeRange =
+      req.startTime && req.endTime ? `${req.startTime}–${req.endTime}` : '';
+    if (short) {
+      return timeRange ? `${hrs} ชม. (${timeRange})` : `${hrs} ชม.`;
+    }
+    return timeRange
+      ? `รายชั่วโมง (${hrs} ชม. • ${timeRange})`
+      : `รายชั่วโมง (${hrs} ชม.)`;
+  }
+  if (req.durationType === 'full' && req.totalDays > 0 && req.totalDays < 1) {
+    const daysNum = roundLeaveDays(req.totalDays);
+    return short ? `${daysNum} วัน` : `ครึ่งวัน (${daysNum} วัน)`;
+  }
+  const meta = DURATION_TYPE_META[req.durationType] || DURATION_TYPE_META.full;
+  return short ? meta.shortLabel : meta.label;
+}
 
 export const STATUS_META: Record<
   LeaveStatus,
@@ -919,12 +1099,14 @@ export function getApprovalFlowLabel(requesterRole: Role = 'employee'): string {
 
 /**
  * คำนวณจำนวนวันลาสุทธิ โดยตัดวันเสาร์-อาทิตย์ และวันหยุดนักขัตฤกษ์ออกอัตโนมัติ
+ * รองรับการลารายชั่วโมง (1–7 ชม. = 0.125–0.875 วัน) สำหรับลากิจ
  */
 export function calculateLeaveDays(
   startDate: string,
   endDate: string,
   durationType: LeaveDuration,
-  holidays: Holiday[]
+  holidays: Holiday[],
+  leaveHours?: number
 ): LeaveCalculationResult {
   const start = parseDateUTC(startDate);
   const end = parseDateUTC(endDate);
@@ -983,6 +1165,32 @@ export function calculateLeaveDays(
     };
   }
 
+  if (durationType === 'hourly') {
+    if (startDate !== endDate) {
+      return {
+        totalDays: 0,
+        calendarDays: diffCalendarDays,
+        workingDates: [],
+        skippedWeekendDates: [],
+        skippedHolidayDates: [],
+        isValid: false,
+        error: 'การลาเป็นรายชั่วโมงสามารถเลือกได้เฉพาะวันเดียวเท่านั้น',
+      };
+    }
+    const hrs = Number(leaveHours);
+    if (!Number.isInteger(hrs) || hrs < 1 || hrs > 7) {
+      return {
+        totalDays: 0,
+        calendarDays: diffCalendarDays,
+        workingDates: [],
+        skippedWeekendDates: [],
+        skippedHolidayDates: [],
+        isValid: false,
+        error: 'กรุณาระบุจำนวนชั่วโมงลาตั้งแต่ 1 ถึง 7 ชั่วโมง (หากลา 8 ชั่วโมงให้เลือกแบบเต็มวัน)',
+      };
+    }
+  }
+
   const holidayMap = new Map<string, string>();
   for (const h of holidays) {
     holidayMap.set(h.date, h.name);
@@ -1022,8 +1230,14 @@ export function calculateLeaveDays(
     };
   }
 
-  const totalDays =
-    durationType === 'full' ? workingDates.length : 0.5;
+  let totalDays: number;
+  if (durationType === 'full') {
+    totalDays = workingDates.length;
+  } else if (durationType === 'hourly') {
+    totalDays = roundLeaveDays((Number(leaveHours) || 1) / WORKING_HOURS_PER_DAY);
+  } else {
+    totalDays = 0.5;
+  }
 
   return {
     totalDays,
@@ -1036,6 +1250,138 @@ export function calculateLeaveDays(
 }
 
 /**
+ * คืนค่ารายการวันทำการจริงที่ใบลานี้ยังคงมีผลอยู่ (ตัดวันหยุด และตัดวันที่ได้รับอนุมัติคืนวันลาออกแล้ว)
+ */
+export function getEffectiveWorkingDatesForLeave(
+  req: LeaveRequest,
+  holidays: Holiday[] = []
+): string[] {
+  if (req.status === 'cancelled' || req.status === 'rejected') {
+    return [];
+  }
+  if (Number(req.totalDays) <= 0) {
+    return [];
+  }
+  const calc = calculateLeaveDays(
+    req.startDate,
+    req.endDate,
+    req.durationType,
+    holidays,
+    req.leaveHours
+  );
+  const baseDates = calc.isValid ? calc.workingDates : [req.startDate];
+  // กรณีลารายชั่วโมงที่ยังมีชั่วโมงลาคงเหลืออยู่ (เช่น คืนแค่บางชั่วโมง) วันนั้นยังคงมีผลอยู่
+  if (req.durationType === 'hourly') {
+    return baseDates;
+  }
+  const approvedReturned =
+    req.returnRequest?.status === 'approved' &&
+    Array.isArray(req.returnRequest.returnDates)
+      ? new Set(req.returnRequest.returnDates)
+      : null;
+  if (!approvedReturned || approvedReturned.size === 0) {
+    return baseDates;
+  }
+  return baseDates.filter((d) => !approvedReturned.has(d));
+}
+
+/**
+ * ตรวจสอบว่าใบลานี้ยังคงมีผลอยู่ในวันที่ระบุหรือไม่ (ใช้ร่วมกันทั้งหน้าปฏิทินและหน้า Check-in)
+ */
+export function isLeaveActiveOnDate(
+  req: LeaveRequest,
+  dateStr: string,
+  holidays: Holiday[] = []
+): boolean {
+  if (req.status === 'rejected' || req.status === 'cancelled') return false;
+  if (Number(req.totalDays) <= 0) return false;
+  if (req.startDate > dateStr || req.endDate < dateStr) return false;
+  // สำหรับใบลาหลายวัน ไม่ถือว่าลาในวันเสาร์-อาทิตย์หรือวันหยุดนักขัตฤกษ์ที่คั่นกลาง
+  if (req.startDate !== req.endDate) {
+    const dt = parseDateUTC(dateStr);
+    if (dt) {
+      const dow = dt.getUTCDay();
+      if (dow === 0 || dow === 6) return false;
+    }
+    if (holidays.some((h) => h.date === dateStr)) return false;
+  }
+  if (
+    req.durationType !== 'hourly' &&
+    req.returnRequest?.status === 'approved' &&
+    Array.isArray(req.returnRequest.returnDates) &&
+    req.returnRequest.returnDates.includes(dateStr)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * แจกแจงน้ำหนักจำนวนวันลาจริงในแต่ละวันทำการ (ผลรวมทุกวันเท่ากับ totalDays เสมอ รวมถึงกรณีคืนวันลา 0.5 วัน)
+ */
+export function getEffectiveDateWeightsForLeave(
+  req: LeaveRequest,
+  holidays: Holiday[] = []
+): Map<string, number> {
+  const weights = new Map<string, number>();
+  const targetTotal = roundLeaveDays(Number(req.totalDays));
+  if (targetTotal <= 0) return weights;
+
+  const effectiveDates = getEffectiveWorkingDatesForLeave(req, holidays);
+  if (effectiveDates.length === 0) return weights;
+
+  if (req.durationType === 'hourly') {
+    weights.set(effectiveDates[0], targetTotal);
+    return weights;
+  }
+
+  if (
+    req.durationType === 'half_morning' ||
+    req.durationType === 'half_afternoon'
+  ) {
+    weights.set(effectiveDates[0], Math.min(0.5, targetTotal));
+    return weights;
+  }
+
+  // กรณีเต็มวัน (full): เริ่มต้นวันละ 1 วัน แล้วปรับลดจากวันท้ายสุดหากมีการคืนวันลาบางส่วน (เช่น คืน 0.5 วัน)
+  const dayWeights = effectiveDates.map(() => 1);
+  let excess = roundLeaveDays(effectiveDates.length - targetTotal);
+  for (let i = dayWeights.length - 1; i >= 0 && excess > 0; i--) {
+    const deduction = Math.min(dayWeights[i], excess);
+    dayWeights[i] = roundLeaveDays(dayWeights[i] - deduction);
+    excess = roundLeaveDays(excess - deduction);
+  }
+
+  effectiveDates.forEach((d, idx) => {
+    if (dayWeights[idx] > 0) {
+      weights.set(d, dayWeights[idx]);
+    }
+  });
+  return weights;
+}
+
+function getLeaveTimeIntervalMinutes(
+  durationType: LeaveDuration,
+  startTime?: string,
+  endTime?: string
+): { start: number; end: number } | null {
+  if (durationType === 'half_morning') {
+    return { start: 9 * 60, end: 13 * 60 };
+  }
+  if (durationType === 'half_afternoon') {
+    return { start: 13 * 60, end: 18 * 60 };
+  }
+  if (durationType === 'hourly') {
+    const s = timeToMinutes(startTime);
+    const e = timeToMinutes(endTime);
+    if (s !== null && e !== null && s < e) {
+      return { start: s, end: e };
+    }
+  }
+  return null;
+}
+
+/**
  * ตรวจสอบว่าใบลาที่กำลังจะยื่น ชนกับใบลาเดิมของพนักงานคนเดียวกันหรือไม่
  */
 export function findOverlappingLeave(
@@ -1045,7 +1391,8 @@ export function findOverlappingLeave(
   durationType: LeaveDuration,
   existingLeaves: LeaveRequest[],
   excludeLeaveId?: string,
-  holidays: Holiday[] = []
+  holidays: Holiday[] = [],
+  options?: { leaveHours?: number; startTime?: string; endTime?: string }
 ): LeaveRequest | null {
   const activeStatuses: LeaveStatus[] = [
     'pending_manager',
@@ -1054,10 +1401,19 @@ export function findOverlappingLeave(
     'approved',
   ];
 
-  const newCalc = calculateLeaveDays(startDate, endDate, durationType, holidays);
+  const newCalc = calculateLeaveDays(
+    startDate,
+    endDate,
+    durationType,
+    holidays,
+    options?.leaveHours
+  );
   const newWorkingSet = new Set(
     newCalc.isValid ? newCalc.workingDates : [startDate, endDate]
   );
+
+  // สะสมจำนวนวันลาเดิมในแต่ละวันเพื่อป้องกันการลารายชั่วโมง/ครึ่งวันรวมกันเกิน 1 วันทำการในวันเดียว
+  const existingWeightByDate = new Map<string, number>();
 
   for (const req of existingLeaves) {
     if (req.userId !== userId) continue;
@@ -1068,36 +1424,65 @@ export function findOverlappingLeave(
       startDate <= req.endDate && endDate >= req.startDate;
     if (!isDateOverlap) continue;
 
-    const reqCalc = calculateLeaveDays(
-      req.startDate,
-      req.endDate,
-      req.durationType,
-      holidays
-    );
-    const reqWorkingDates = reqCalc.isValid
-      ? reqCalc.workingDates
-      : [req.startDate];
-
-    const sharedWorkingDates = reqWorkingDates.filter((d) =>
+    const reqDateWeights = getEffectiveDateWeightsForLeave(req, holidays);
+    const sharedWorkingDates = Array.from(reqDateWeights.keys()).filter((d) =>
       newWorkingSet.has(d)
     );
     if (sharedWorkingDates.length === 0) {
       continue;
     }
 
-    if (
-      sharedWorkingDates.length === 1 &&
-      durationType !== 'full' &&
-      req.durationType !== 'full'
-    ) {
-      const isComplementaryHalfDay =
-        (durationType === 'half_morning' &&
-          req.durationType === 'half_afternoon') ||
-        (durationType === 'half_afternoon' &&
-          req.durationType === 'half_morning');
+    if (sharedWorkingDates.length === 1 && durationType !== 'full') {
+      const targetDate = sharedWorkingDates[0];
+      const reqWeightOnDate = reqDateWeights.get(targetDate) || 0;
+      const newWeight = newCalc.isValid ? newCalc.totalDays : 0.5;
 
-      if (isComplementaryHalfDay) {
-        continue;
+      if (reqWeightOnDate < 1) {
+        const existingDailyWeight = roundLeaveDays(
+          (existingWeightByDate.get(targetDate) || 0) + reqWeightOnDate
+        );
+        existingWeightByDate.set(targetDate, existingDailyWeight);
+
+        if (roundLeaveDays(existingDailyWeight + newWeight) > 1) {
+          return req;
+        }
+
+        // กรณีใบลาเดิมเป็นเต็มวันแต่คืนวันลาเหลือ 0.5 วัน (ไม่ระบุช่วงเช้า/บ่าย) -> อนุญาตหากรวมไม่เกิน 1 วัน
+        if (req.durationType === 'full') {
+          continue;
+        }
+
+        const isComplementaryHalfDay =
+          (durationType === 'half_morning' &&
+            req.durationType === 'half_afternoon') ||
+          (durationType === 'half_afternoon' &&
+            req.durationType === 'half_morning');
+
+        if (isComplementaryHalfDay) {
+          continue;
+        }
+
+        // กรณีอย่างน้อยหนึ่งใบเป็นรายชั่วโมง ให้ตรวจสอบช่วงเวลาถ้ามีข้อมูลครบ
+        if (durationType === 'hourly' || req.durationType === 'hourly') {
+          const newInterval = getLeaveTimeIntervalMinutes(
+            durationType,
+            options?.startTime,
+            options?.endTime
+          );
+          const reqInterval = getLeaveTimeIntervalMinutes(
+            req.durationType,
+            req.startTime,
+            req.endTime
+          );
+          if (
+            newInterval &&
+            reqInterval &&
+            (newInterval.end <= reqInterval.start ||
+              reqInterval.end <= newInterval.start)
+          ) {
+            continue;
+          }
+        }
       }
     }
 
@@ -1108,7 +1493,7 @@ export function findOverlappingLeave(
 }
 
 /**
- * คำนวณจำนวนวันลาของใบลาที่ตกอยู่ในปีที่ระบุ (รองรับกรณีลาข้ามปี)
+ * คำนวณจำนวนวันลาของใบลาที่ตกอยู่ในปีที่ระบุ (รองรับกรณีลาข้ามปีและกรณีคืนวันลาบางส่วน)
  */
 export function getLeaveDaysInYear(
   req: LeaveRequest,
@@ -1120,27 +1505,23 @@ export function getLeaveDaysInYear(
   const endYear = req.endDate.slice(0, 4);
 
   if (startYear === endYear) {
-    return req.startDate.startsWith(yearPrefix) ? Number(req.totalDays) : 0;
+    return req.startDate.startsWith(yearPrefix)
+      ? roundLeaveDays(Number(req.totalDays))
+      : 0;
   }
 
   if (String(year) < startYear || String(year) > endYear) {
     return 0;
   }
 
-  const calc = calculateLeaveDays(
-    req.startDate,
-    req.endDate,
-    req.durationType,
-    holidays
-  );
-  if (!calc.isValid) {
-    return req.startDate.startsWith(yearPrefix) ? Number(req.totalDays) : 0;
+  const weights = getEffectiveDateWeightsForLeave(req, holidays);
+  let sum = 0;
+  for (const [d, w] of weights.entries()) {
+    if (d.startsWith(yearPrefix)) {
+      sum = roundLeaveDays(sum + w);
+    }
   }
-
-  const daysInYear = calc.workingDates.filter((d) =>
-    d.startsWith(yearPrefix)
-  ).length;
-  return req.durationType === 'full' ? daysInYear : daysInYear * 0.5;
+  return sum;
 }
 
 /**
@@ -1167,34 +1548,18 @@ export function getLeaveDaysByMonthInYear(
     if (req.startDate.startsWith(yearPrefix)) {
       const m = Number(req.startDate.slice(5, 7)) - 1;
       if (m >= 0 && m < 12) {
-        monthDays[m] = Number(req.totalDays);
+        monthDays[m] = roundLeaveDays(Number(req.totalDays));
       }
     }
     return monthDays;
   }
 
-  const calc = calculateLeaveDays(
-    req.startDate,
-    req.endDate,
-    req.durationType,
-    holidays
-  );
-  if (!calc.isValid) {
-    if (req.startDate.startsWith(yearPrefix)) {
-      const m = Number(req.startDate.slice(5, 7)) - 1;
-      if (m >= 0 && m < 12) {
-        monthDays[m] = Number(req.totalDays);
-      }
-    }
-    return monthDays;
-  }
-
-  const weight = req.durationType === 'full' ? 1 : 0.5;
-  for (const d of calc.workingDates) {
+  const weights = getEffectiveDateWeightsForLeave(req, holidays);
+  for (const [d, w] of weights.entries()) {
     if (d.startsWith(yearPrefix)) {
       const m = Number(d.slice(5, 7)) - 1;
       if (m >= 0 && m < 12) {
-        monthDays[m] += weight;
+        monthDays[m] = roundLeaveDays(monthDays[m] + w);
       }
     }
   }
@@ -1233,22 +1598,22 @@ export function calculateUserQuotaSummary(
       if (daysInTargetYear <= 0) continue;
 
       if (req.status === 'approved') {
-        usedDays += daysInTargetYear;
+        usedDays = roundLeaveDays(usedDays + daysInTargetYear);
       } else if (
         req.status === 'pending_manager' ||
         req.status === 'pending_c_level' ||
         req.status === 'pending_hr'
       ) {
-        pendingDays += daysInTargetYear;
+        pendingDays = roundLeaveDays(pendingDays + daysInTargetYear);
       }
     }
 
     const remainingDays = isUnlimited
       ? 999
-      : Math.max(0, totalQuota - usedDays);
+      : roundLeaveDays(Math.max(0, totalQuota - usedDays));
     const availableAfterPending = isUnlimited
       ? 999
-      : Math.max(0, totalQuota - usedDays - pendingDays);
+      : roundLeaveDays(Math.max(0, totalQuota - usedDays - pendingDays));
 
     quotas[t] = {
       leaveType: t,
@@ -1261,10 +1626,10 @@ export function calculateUserQuotaSummary(
       availableAfterPending,
     };
 
-    totalUsed += usedDays;
-    totalPending += pendingDays;
+    totalUsed = roundLeaveDays(totalUsed + usedDays);
+    totalPending = roundLeaveDays(totalPending + pendingDays);
     if (!isUnlimited) {
-      totalRemaining += remainingDays;
+      totalRemaining = roundLeaveDays(totalRemaining + remainingDays);
     }
   }
 
@@ -1602,6 +1967,132 @@ export function checkRejectionPermission(
 }
 
 /**
+ * ตรวจสอบว่าใบลานี้มีคำขอคืนวันลาที่กำลังอยู่ระหว่างรออนุมัติหรือไม่
+ */
+export function hasPendingReturnRequest(leave: LeaveRequest): boolean {
+  const st = leave.returnRequest?.status;
+  return (
+    st === 'pending_manager' ||
+    st === 'pending_c_level' ||
+    st === 'pending_hr'
+  );
+}
+
+/**
+ * ตรวจสอบสิทธิ์ในการอนุมัติ "คำขอคืนวันลา" (ใช้สายอนุมัติและกฎการแยกแผนก/HR2 เดียวกับใบลาปกติ)
+ */
+export function checkReturnApprovalPermission(
+  leave: LeaveRequest,
+  actor: SafeUser
+): {
+  allowed: boolean;
+  nextStatus?: LeaveReturnStatus;
+  step?: 'manager' | 'c_level' | 'hr';
+  error?: string;
+} {
+  if (!leave.returnRequest || !hasPendingReturnRequest(leave)) {
+    return {
+      allowed: false,
+      error: 'ใบลานี้ไม่มีคำขอคืนวันลาที่กำลังรออนุมัติ',
+    };
+  }
+  const virtualLeave: LeaveRequest = {
+    ...leave,
+    status: leave.returnRequest.status as LeaveStatus,
+  };
+  const basePerm = checkApprovalPermission(virtualLeave, actor);
+  if (!basePerm.allowed || !basePerm.nextStatus || !basePerm.step) {
+    return {
+      allowed: false,
+      error: basePerm.error || 'คุณไม่มีสิทธิ์อนุมัติคำขอคืนวันลานี้',
+    };
+  }
+  return {
+    allowed: true,
+    nextStatus: basePerm.nextStatus as LeaveReturnStatus,
+    step: basePerm.step,
+  };
+}
+
+/**
+ * ตรวจสอบสิทธิ์ในการไม่อนุมัติ "คำขอคืนวันลา"
+ */
+export function checkReturnRejectionPermission(
+  leave: LeaveRequest,
+  actor: SafeUser
+): { allowed: boolean; error?: string } {
+  if (!leave.returnRequest || !hasPendingReturnRequest(leave)) {
+    return {
+      allowed: false,
+      error: 'ใบลานี้ไม่มีคำขอคืนวันลาที่กำลังรออนุมัติ',
+    };
+  }
+  const virtualLeave: LeaveRequest = {
+    ...leave,
+    status: leave.returnRequest.status as LeaveStatus,
+  };
+  return checkRejectionPermission(virtualLeave, actor);
+}
+
+/**
+ * คืนค่ารายชื่อผู้อนุมัติในขั้นถัดไปของใบลาตามสถานะปัจจุบัน (สำหรับส่งอีเมลแจ้งเตือน)
+ */
+export function getNextApproversForLeave(
+  leave: LeaveRequest,
+  allUsers: SafeUser[]
+): SafeUser[] {
+  const candidates = allUsers.filter((u) => {
+    if (!u.email?.trim() || u.id === leave.userId) return false;
+    if (leave.status === 'pending_manager') {
+      return (
+        (u.role === 'manager' || u.role === 'c_level') &&
+        canActorManageDepartment(u, leave.department)
+      );
+    }
+    if (leave.status === 'pending_c_level') {
+      if (u.role !== 'c_level') return false;
+      if (leave.targetApproverId) {
+        return u.id === leave.targetApproverId;
+      }
+      return true;
+    }
+    if (leave.status === 'pending_hr') {
+      return u.role === 'hr';
+    }
+    return false;
+  });
+
+  // Fallback หากไม่มีหัวหน้าแผนก/ผู้ดูแลในขั้นนั้น ให้แจ้ง Admin เพื่อไม่ให้ใบลาค้างเงียบ
+  if (
+    candidates.length === 0 &&
+    (leave.status === 'pending_manager' ||
+      leave.status === 'pending_c_level' ||
+      leave.status === 'pending_hr')
+  ) {
+    return allUsers.filter(
+      (u) => u.role === 'admin' && u.id !== leave.userId && Boolean(u.email?.trim())
+    );
+  }
+
+  return candidates;
+}
+
+/**
+ * คืนค่ารายชื่อผู้อนุมัติในขั้นถัดไปของ "คำขอคืนวันลา"
+ */
+export function getNextApproversForReturn(
+  leave: LeaveRequest,
+  allUsers: SafeUser[]
+): SafeUser[] {
+  if (!leave.returnRequest || !hasPendingReturnRequest(leave)) return [];
+  const virtualLeave: LeaveRequest = {
+    ...leave,
+    status: leave.returnRequest.status as LeaveStatus,
+  };
+  return getNextApproversForLeave(virtualLeave, allUsers);
+}
+
+/**
  * แปลงค่าข้อความให้อยู่ในรูปแบบ CSV cell ที่ปลอดภัย (ป้องกัน CSV Injection)
  */
 export function escapeCsvCell(value: string | number | undefined | null): string {
@@ -1647,7 +2138,7 @@ export function generateLeavesCsv(leaves: LeaveRequest[]): string {
     l.userName,
     l.department,
     LEAVE_TYPE_META[l.leaveType]?.label || l.leaveType,
-    DURATION_TYPE_META[l.durationType]?.label || l.durationType,
+    formatDurationLabel(l),
     l.startDate,
     l.endDate,
     l.totalDays,

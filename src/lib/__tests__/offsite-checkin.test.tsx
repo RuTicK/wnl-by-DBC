@@ -41,14 +41,14 @@ describe('Offsite Check-in Consolidation & Google Chat Notification Tests', () =
   });
 
   describe('1. Leave Request Modal Constraints', () => {
-    it('excludes offsite, wfh, and wfa from REQUESTABLE_LEAVE_TYPES while preserving ALL_LEAVE_TYPES for backward compatibility', () => {
+    it('excludes offsite and wfa from REQUESTABLE_LEAVE_TYPES while supporting WFH dual mode and preserving ALL_LEAVE_TYPES', () => {
       expect(REQUESTABLE_LEAVE_TYPES).not.toContain('offsite');
-      expect(REQUESTABLE_LEAVE_TYPES).not.toContain('wfh');
       expect(REQUESTABLE_LEAVE_TYPES).not.toContain('wfa');
       expect(REQUESTABLE_LEAVE_TYPES).toEqual([
         'sick',
         'personal',
         'vacation',
+        'wfh',
       ]);
       expect(ALL_LEAVE_TYPES).toContain('offsite');
       expect(ALL_LEAVE_TYPES).toContain('wfh');
@@ -145,21 +145,19 @@ describe('Offsite Check-in Consolidation & Google Chat Notification Tests', () =
         />
       );
 
-      // Should contain ONLY the 3 leave types (sick, personal, vacation)
+      // Should contain the 4 requestable leave types (sick, personal, vacation, wfh)
       expect(html).toContain('ลาป่วย');
       expect(html).toContain('ลากิจ');
       expect(html).toContain('ลาพักร้อน');
+      expect(html).toContain('Work From Home (WFH)');
 
-      // Should NOT contain option buttons for WFH, WFA, or offsite leave
-      expect(html).not.toContain('Work From Home (ทำงานที่บ้าน)');
+      // Should NOT contain option buttons for WFA or offsite leave
       expect(html).not.toContain('Work From Anywhere');
       expect(html).not.toContain('ทำงานนอกสถานที่ (พบลูกค้า/ประชุม/ออกบูธ)');
 
-      // Should explain to employees that both WFH (with Google Meet link) and offsite are handled on check-in
-      expect(html).toContain('การทำงานที่บ้าน (WFH พร้อมแนบลิงก์ Google Meet)');
-      expect(html).toContain('การทำงานนอกสถานที่ (พบลูกค้า/ออกบูธ)');
-      expect(html).toContain('ไม่ต้องยื่นขออนุมัติล่วงหน้า');
-      expect(html).toContain('Check-in (WFH / นอกสถานที่)');
+      // Should explain dual WFH mode and offsite check-in
+      expect(html).toContain('Check-in WFH พร้อมแนบลิงก์ Google Meet');
+      expect(html).toContain('Check-in นอกสถานที่');
     });
   });
 

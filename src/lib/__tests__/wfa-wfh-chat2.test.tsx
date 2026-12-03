@@ -112,7 +112,7 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
       expect(ENABLE_WFA).toBe(false);
       expect(VISIBLE_WORK_LOCATIONS).toEqual(['office', 'wfh', 'offsite']);
       expect(VISIBLE_WORK_LOCATIONS).not.toContain('wfa');
-      expect(REQUESTABLE_LEAVE_TYPES).toEqual(['sick', 'personal', 'vacation']);
+      expect(REQUESTABLE_LEAVE_TYPES).toEqual(['sick', 'personal', 'vacation', 'wfh']);
     });
 
     it('hides WFA completely from AttendanceAndOfficeView, LeaveRequestModal, LeavePolicyModal, LeaveCalendar, HrDashboardView, and Terms page', () => {
@@ -260,18 +260,17 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
     });
   });
 
-  describe('2. Requirement 2: WFH Check-in Only & Mandatory Google Meet Link', () => {
-    it('blocks WFH leave requests via service and POST /api/leaves and directs users to Check-in', async () => {
+  describe('2. Requirement 2: Dual WFH Mode (Leave Request + Check-in with Google Meet Link)', () => {
+    it('allows WFH leave requests via service and POST /api/leaves for passed-probation users while still enforcing probation', async () => {
       const svcRes = await createLeaveRequest('EMP003', {
         leaveType: 'wfh',
         durationType: 'full',
         startDate: '2026-12-08',
         endDate: '2026-12-08',
-        reason: 'ทำงานที่บ้าน',
+        reason: 'ทำงานที่บ้าน (มีหลักฐานประกอบ)',
       });
-      expect(svcRes.success).toBe(false);
-      expect(svcRes.error).toContain('Check-in');
-      expect(svcRes.error).toContain('Google Meet');
+      expect(svcRes.success).toBe(true);
+      expect(svcRes.leave?.leaveType).toBe('wfh');
 
       const empCookie = cookieFor({
         id: veteranUser.id,
@@ -284,13 +283,13 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           body: JSON.stringify({
             leaveType: 'wfh',
             durationType: 'full',
-            startDate: '2026-12-08',
-            endDate: '2026-12-08',
+            startDate: '2026-12-09',
+            endDate: '2026-12-09',
             reason: 'ทำงานที่บ้านผ่าน API',
           }),
         })
       );
-      expect(apiRes.status).toBe(400);
+      expect(apiRes.status).toBe(200);
     });
 
     it('validates and normalizes Google Meet links strictly (accepting valid Meet URLs and rejecting invalid/XSS inputs)', () => {
@@ -505,13 +504,13 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
     });
   });
 
-  describe('3. Requirement 3: Dual Google Chat Webhook Routing (Chat 1 vs Chat 2 Final Alerts)', () => {
-    it('reads GOOGLE_CHAT_WEBHOOK_URL_2 from environment variables via getEffectiveGoogleChatWebhookUrl2', () => {
+  describe('3. Requirement 3: Google Chat 1 Only & Final Approval Only Routing', () => {
+    it('reads GOOGLE_CHAT_WEBHOOK_URL_2 from environment variables via getEffectiveGoogleChatWebhookUrl2 (legacy config helper)', () => {
       process.env.GOOGLE_CHAT_WEBHOOK_URL_2 = CHAT_2_URL;
       expect(getEffectiveGoogleChatWebhookUrl2()).toBe(CHAT_2_URL);
     });
 
-    it('routes leaves to Chat 2 ONLY on final approval (NOT created, NOT step 1, NOT rejected, NOT cancelled) across sick, personal, and vacation', async () => {
+    it('routes leaves ONLY to Chat 1 and ONLY on final approval (NOT created, NOT step 1, NOT rejected, NOT cancelled, NEVER Chat 2)', async () => {
       saveRuntimeAppConfig({
         googleChatWebhookUrl: CHAT_1_URL,
         googleChatWebhookUrl2: CHAT_2_URL,
@@ -541,7 +540,7 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         for (const item of leaveCases) {
           calls.length = 0;
 
-          // Step 0: Employee creates leave -> Chat 1 ONLY (Chat 2 silent)
+          // Step 0: Employee creates leave -> NO Google Chat (Email handles step notifications)
           const created = await createLeaveRequest('EMP003', {
             leaveType: item.type,
             durationType: 'full',
@@ -550,12 +549,11 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
             reason: `ทดสอบ ${item.label}`,
           });
           expect(created.success).toBe(true);
-          expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-          expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+          expect(calls).toHaveLength(0);
 
           calls.length = 0;
 
-          // Step 1: Manager (EMP002) approves -> Chat 1 ONLY (Chat 2 silent!)
+          // Step 1: Manager (EMP002) approves -> NO Google Chat
           const step1 = await processLeaveAction(
             'EMP002',
             created.leave!.id,
@@ -564,12 +562,11 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           );
           expect(step1.success).toBe(true);
           expect(step1.leave?.status).toBe('pending_hr');
-          expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-          expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+          expect(calls).toHaveLength(0);
 
           calls.length = 0;
 
-          // Step 2 (Final): HR (EMP001) approves -> BOTH Chat 1 AND Chat 2 notified!
+          // Step 2 (Final): HR (EMP001) approves -> Chat 1 ONLY (Chat 2 silent!)
           const step2 = await processLeaveAction(
             'EMP001',
             created.leave!.id,
@@ -578,15 +575,15 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           );
           expect(step2.success).toBe(true);
           expect(step2.leave?.status).toBe('approved');
-          expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-          const chat2Calls = calls.filter((c) => c.url === CHAT_2_URL);
-          expect(chat2Calls).toHaveLength(1);
-          expect(chat2Calls[0].text).toContain('อนุมัติคำขอเรียบร้อยแล้ว');
-          expect(chat2Calls[0].text).toContain(item.label);
-          expect(chat2Calls[0].text).toContain('สมชาย ใจดี');
+          const chat1Calls = calls.filter((c) => c.url === CHAT_1_URL);
+          expect(chat1Calls).toHaveLength(1);
+          expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+          expect(chat1Calls[0].text).toContain('อนุมัติคำขอเรียบร้อยแล้ว');
+          expect(chat1Calls[0].text).toContain(item.label);
+          expect(chat1Calls[0].text).toContain('สมชาย ใจดี');
         }
 
-        // Manager flow: Manager -> C-Level (Step 1: NO Chat 2) -> HR (Final: YES Chat 2)
+        // Manager flow: Manager -> C-Level (Step 1: NO Chat) -> HR (Final: Chat 1 ONLY)
         calls.length = 0;
         const mgrLeave = await createLeaveRequest('EMP002', {
           leaveType: 'vacation',
@@ -596,19 +593,16 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           reason: 'Manager ลาพักร้อน',
         });
         expect(mgrLeave.success).toBe(true);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
 
-        calls.length = 0;
         await processLeaveAction('EMP009', mgrLeave.leave!.id, 'approve');
-        expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
 
-        calls.length = 0;
         await processLeaveAction('EMP001', mgrLeave.leave!.id, 'approve');
         expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(1);
+        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
 
-        // Rejected leave -> Chat 1 ONLY (Chat 2 silent)
+        // Rejected leave -> NO Google Chat
         calls.length = 0;
         const rejectTarget = await createLeaveRequest('EMP003', {
           leaveType: 'sick',
@@ -617,17 +611,15 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           endDate: '2026-12-14',
           reason: 'ทดสอบปฏิเสธ',
         });
-        calls.length = 0;
         await processLeaveAction(
           'EMP002',
           rejectTarget.leave!.id,
           'reject',
           'ไม่สะดวก'
         );
-        expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
 
-        // Cancelled leave -> Chat 1 ONLY (Chat 2 silent)
+        // Cancelled leave -> NO Google Chat
         const cancelTarget = await createLeaveRequest('EMP003', {
           leaveType: 'sick',
           durationType: 'full',
@@ -635,16 +627,14 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           endDate: '2026-12-15',
           reason: 'ทดสอบยกเลิก',
         });
-        calls.length = 0;
         await processLeaveAction('EMP003', cancelTarget.leave!.id, 'cancel');
-        expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
       } finally {
         global.fetch = originalFetch;
       }
     });
 
-    it('sends WFH Check-in (with Google Meet link) and Offsite Check-in to BOTH Chat 1 and Chat 2, and skips Office check-in', async () => {
+    it('sends WFH Check-in (with Google Meet link) and Offsite Check-in to Chat 1 ONLY (not Chat 2), and skips Office check-in', async () => {
       saveRuntimeAppConfig({
         googleChatWebhookUrl: CHAT_1_URL,
         googleChatWebhookUrl2: CHAT_2_URL,
@@ -674,7 +664,7 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         expect(officeRes.success).toBe(true);
         expect(calls).toHaveLength(0);
 
-        // 2. WFH check-in -> BOTH Chat 1 & Chat 2 receive message with Meet link
+        // 2. WFH check-in -> Chat 1 ONLY receives message with Meet link
         const wfhRes = await recordCheckIn('EMP003', {
           date: '2026-12-17',
           checkInTime: '08:50',
@@ -684,15 +674,13 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         });
         expect(wfhRes.success).toBe(true);
         expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(1);
-        for (const call of calls) {
-          expect(call.text).toContain('Work From Home (WFH)');
-          expect(call.text).toContain('สมชาย ใจดี');
-          expect(call.text).toContain('https://meet.google.com/dbc-work-123');
-          expect(call.text).toContain('โฟกัสทำรายงานส่งลูกค้า');
-        }
+        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls[0].text).toContain('Work From Home (WFH)');
+        expect(calls[0].text).toContain('สมชาย ใจดี');
+        expect(calls[0].text).toContain('https://meet.google.com/dbc-work-123');
+        expect(calls[0].text).toContain('โฟกัสทำรายงานส่งลูกค้า');
 
-        // 3. Offsite check-in -> BOTH Chat 1 & Chat 2 receive message with location
+        // 3. Offsite check-in -> Chat 1 ONLY receives message with location
         calls.length = 0;
         const offsiteRes = await recordCheckIn('EMP003', {
           date: '2026-12-18',
@@ -703,22 +691,20 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         });
         expect(offsiteRes.success).toBe(true);
         expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(1);
-        for (const call of calls) {
-          expect(call.text).toContain('นอกสถานที่');
-          expect(call.text).toContain('บจก. สยามเทคโนโลยี (สาทร)');
-          expect(call.text).toContain('ประชุมลูกค้า Q4');
-        }
+        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls[0].text).toContain('นอกสถานที่');
+        expect(calls[0].text).toContain('บจก. สยามเทคโนโลยี (สาทร)');
+        expect(calls[0].text).toContain('ประชุมลูกค้า Q4');
       } finally {
         global.fetch = originalFetch;
       }
     });
 
-    it('delivers to Chat 2 independently when Chat 1 is unset or fails, and deduplicates identical webhook URLs', async () => {
+    it('never sends to Chat 2 even when Chat 1 is unset, and gracefully handles Chat 1 errors', async () => {
       const originalFetch = global.fetch;
       const calls: Array<{ url: string; text: string }> = [];
 
-      // Case A: ONLY Chat 2 configured (Chat 1 empty)
+      // Case A: ONLY Chat 2 configured (Chat 1 empty) -> NO Google Chat sent
       saveRuntimeAppConfig({
         googleChatWebhookUrl: '',
         googleChatWebhookUrl2: CHAT_2_URL,
@@ -745,27 +731,10 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           reason: 'ปวดศีรษะ',
         });
         await processLeaveAction('EMP002', lv.leave!.id, 'approve');
-        expect(calls).toHaveLength(0); // Still 0 after create + step 1!
-
         await processLeaveAction('EMP001', lv.leave!.id, 'approve');
-        expect(calls).toHaveLength(1);
-        expect(calls[0].url).toBe(CHAT_2_URL);
+        expect(calls).toHaveLength(0);
 
-        // Case B: Identical URLs in Chat 1 and Chat 2 -> deduplicated to 1 call
-        calls.length = 0;
-        saveRuntimeAppConfig({
-          googleChatWebhookUrl: CHAT_2_URL,
-          googleChatWebhookUrl2: CHAT_2_URL,
-        });
-        await recordCheckIn('EMP003', {
-          date: '2026-12-22',
-          checkInTime: '08:45',
-          workLocation: 'wfh',
-          meetLink: 'https://meet.google.com/dedup-test-1',
-        });
-        expect(calls).toHaveLength(1);
-
-        // Case C: Chat 1 throws network error -> Chat 2 STILL succeeds!
+        // Case B: Chat 1 throws network error -> returns { sent: false, error } without throwing
         calls.length = 0;
         saveRuntimeAppConfig({
           googleChatWebhookUrl: CHAT_1_URL,
@@ -775,13 +744,6 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           const url = String(input);
           if (url === CHAT_1_URL) {
             throw new Error('Simulated Chat 1 outage');
-          }
-          if (url === CHAT_2_URL) {
-            const parsed = JSON.parse(String(init?.body || '{}'));
-            calls.push({ url, text: parsed.text || '' });
-            return new Response(JSON.stringify({ name: 'messages/ok' }), {
-              status: 200,
-            });
           }
           return originalFetch(input, init);
         }) as typeof fetch;
@@ -800,10 +762,8 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           wfhRecord,
           veteranUser
         );
-        expect(notifRes.sent).toBe(true);
-        expect(calls).toHaveLength(1);
-        expect(calls[0].url).toBe(CHAT_2_URL);
-        expect(calls[0].text).toContain('https://meet.google.com/resilient-room');
+        expect(notifRes.sent).toBe(false);
+        expect(notifRes.error).toContain('Simulated Chat 1 outage');
       } finally {
         global.fetch = originalFetch;
       }
@@ -871,8 +831,8 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
       );
       expect(malformedAttRes.status).toBe(400);
 
-      // Uppercase WFA / WFH / unknown leaveType on leave creation returns 400 (never 500)
-      for (const badType of ['WFA', 'WFH', 'invalid_leave']) {
+      // Uppercase WFA / unknown leaveType on leave creation returns 400 (never 500), and uppercase WFH for probation returns 400
+      for (const badType of ['WFA', 'invalid_leave']) {
         const res = await leavesPost(
           new NextRequest('http://localhost:3000/api/leaves', {
             method: 'POST',
@@ -888,6 +848,21 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         );
         expect(res.status, `leaveType=${badType}`).toBe(400);
       }
+
+      const upperWfhProbLeave = await leavesPost(
+        new NextRequest('http://localhost:3000/api/leaves', {
+          method: 'POST',
+          headers: { cookie: probationCookie },
+          body: JSON.stringify({
+            leaveType: 'WFH',
+            durationType: 'full',
+            startDate: '2026-11-12',
+            endDate: '2026-11-12',
+            reason: 'probation WFH attempt',
+          }),
+        })
+      );
+      expect(upperWfhProbLeave.status).toBe(400);
 
       const malformedLeaveRes = await leavesPost(
         new NextRequest('http://localhost:3000/api/leaves', {
@@ -956,9 +931,26 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
       expect(ownerHtml).not.toContain('WFA');
       expect(ownerHtml).not.toContain('Work From Anywhere');
       expect(ownerHtml).not.toContain('ทำงานต่างจังหวัด/ที่อื่น');
-      // Owner sees the 3 active check-in options and veteranUser's real sick leave is NOT shadowed by legacy WFA leave
+      // C-Level sees the 3 active check-in options, and does NOT see Daily Status or On-Leave blocks (HR & Admin only)
       expect(ownerHtml).toContain('เลือกสถานที่ลงเวลาเข้างาน');
-      expect(ownerHtml).toContain('ลาป่วย');
+      expect(ownerHtml).not.toContain('สถานะพนักงานรายวัน');
+      expect(ownerHtml).not.toContain('ลางาน &amp; ยังไม่ลงเวลา');
+
+      // HR sees Daily Status and veteranUser's real sick leave (NOT shadowed by legacy WFA leave)
+      const hrBoardHtml = renderToStaticMarkup(
+        <AttendanceAndOfficeView
+          currentUser={hrUser}
+          users={[cLevelOwner, veteranUser]}
+          attendance={[ownLegacyWfaAttendance]}
+          leaves={[legacyWfaLeave, realSickLeave]}
+          onCheckIn={async () => ({ success: true })}
+          onCheckOut={async () => ({ success: true })}
+        />
+      );
+      expect(hrBoardHtml).toContain('สถานะพนักงานรายวัน');
+      expect(hrBoardHtml).toContain('ลางาน &amp; ยังไม่ลงเวลา');
+      expect(hrBoardHtml).toContain('ลาป่วย');
+      expect(hrBoardHtml).not.toContain('WFA');
 
       // LoginView capability pills reflect WFH via Check-in, not leave filing
       const loginHtml = renderToStaticMarkup(
@@ -1133,7 +1125,7 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
       }) as typeof fetch;
 
       try {
-        // Defense-in-depth: postToGoogleChatWebhooks refuses tampered non-Google-Chat URL in runtime config
+        // Defense-in-depth: postToGoogleChatWebhooks refuses tampered non-Google-Chat URL in runtime config (and never falls back to Chat 2)
         saveRuntimeAppConfig({
           googleChatWebhookUrl: 'http://169.254.169.254/latest/meta-data/',
           googleChatWebhookUrl2: CHAT_2_URL,
@@ -1149,20 +1141,18 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
             workLocation: 'wfh',
           },
           veteranUser,
-          'meet.google.com/abc-defg-hij' // unnormalized input -> normalized to https://
+          'meet.google.com/abc-defg-hij'
         );
-        expect(wfhRes.sent).toBe(true);
-        expect(calls).toHaveLength(1);
-        expect(calls[0].url).toBe(CHAT_2_URL);
-        expect(calls[0].text).toContain('https://meet.google.com/abc-defg-hij');
+        expect(wfhRes.sent).toBe(false);
+        expect(calls).toHaveLength(0);
 
-        // Configure both Chat 1 & Chat 2
+        // Configure both Chat 1 & Chat 2 -> ONLY Chat 1 is used, and ONLY on final approval
         saveRuntimeAppConfig({
           googleChatWebhookUrl: CHAT_1_URL,
           googleChatWebhookUrl2: CHAT_2_URL,
         });
 
-        // Flow A: HR1 (EMP001) -> C-Level (EMP009) [Step 1: NO Chat 2] -> HR2 (EMP008) [Final: YES Chat 2]
+        // Flow A: HR1 (EMP001) -> C-Level (EMP009) [Step 1: NO Chat] -> HR2 (EMP008) [Final: Chat 1 ONLY]
         calls.length = 0;
         const hrLeave = await createLeaveRequest('EMP001', {
           leaveType: 'personal',
@@ -1172,22 +1162,18 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
           reason: 'HR1 ลากิจ',
         });
         expect(hrLeave.success).toBe(true);
-        expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
 
-        calls.length = 0;
         const hrStep1 = await processLeaveAction('EMP009', hrLeave.leave!.id, 'approve');
         expect(hrStep1.success).toBe(true);
-        expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
 
-        calls.length = 0;
         const hrFinal = await processLeaveAction('EMP008', hrLeave.leave!.id, 'approve');
         expect(hrFinal.success).toBe(true);
         expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(1);
+        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
 
-        // Flow B: C-Level (EMP009) creates leave (pending_hr -> Chat 1 has pending_hr status, Chat 2 silent) -> HR (EMP001) approves (Chat 2 notified)
+        // Flow B: C-Level (EMP009) creates leave (pending_hr -> NO Chat) -> HR (EMP001) approves (Chat 1 ONLY)
         calls.length = 0;
         const ceoLeave = await createLeaveRequest('EMP009', {
           leaveType: 'vacation',
@@ -1198,16 +1184,12 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         });
         expect(ceoLeave.success).toBe(true);
         expect(ceoLeave.leave?.status).toBe('pending_hr');
-        const ceoChat1Create = calls.filter((c) => c.url === CHAT_1_URL);
-        expect(ceoChat1Create).toHaveLength(1);
-        expect(ceoChat1Create[0].text).toContain('รอฝ่ายบุคคล (HR) อนุมัติขั้นสุดท้าย');
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
+        expect(calls).toHaveLength(0);
 
-        calls.length = 0;
         const ceoFinal = await processLeaveAction('EMP001', ceoLeave.leave!.id, 'approve');
         expect(ceoFinal.success).toBe(true);
         expect(calls.filter((c) => c.url === CHAT_1_URL)).toHaveLength(1);
-        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(1);
+        expect(calls.filter((c) => c.url === CHAT_2_URL)).toHaveLength(0);
       } finally {
         global.fetch = originalFetch;
       }

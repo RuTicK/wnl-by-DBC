@@ -121,8 +121,8 @@ const readmeContent = `========================================================
    - GOOGLE_SERVICE_ACCOUNT_EMAIL
    - GOOGLE_PRIVATE_KEY
    - NEXT_PUBLIC_GOOGLE_CLIENT_ID
-   - GOOGLE_CHAT_WEBHOOK_URL (แชทแรก: แจ้งเตือนทุกขั้นตอนใบลา, WFH พร้อมลิงก์ Meet และ Check-in นอกสถานที่)
-   - GOOGLE_CHAT_WEBHOOK_URL_2 (แชทที่ 2: แจ้งเตือนขั้นสุดท้ายเมื่อใบลาอนุมัติครบแล้ว, WFH พร้อมลิงก์ Meet และ Check-in นอกสถานที่)
+   - GOOGLE_CHAT_WEBHOOK_URL (แชทแรกเท่านั้น: แจ้งเตือนขั้นสุดท้ายเมื่อใบลาอนุมัติครบแล้ว, WFH Check-in พร้อมลิงก์ Meet และ Check-in นอกสถานที่)
+   - SMTP_HOST / SMTP_PORT / SMTP_SECURE / SMTP_USER / SMTP_PASS / SMTP_FROM / APP_BASE_URL (ระบบส่ง Email แจ้งผู้อนุมัติแต่ละขั้นและแจ้งผู้ยื่นใบลาเมื่ออนุมัติครบพร้อมโควต้าคงเหลือ)
    - APPSHEET_APP_ID / APPSHEET_ACCESS_KEY (ถ้าใช้งาน AppSheet)
 
 ขั้นตอนการรันระบบ (เลือกวิธีตามสภาพแวดล้อมของ Server):

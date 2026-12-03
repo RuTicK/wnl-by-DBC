@@ -155,6 +155,12 @@ export default function LeavePolicyModal({
                   <li className="flex items-start gap-2">
                     <span className="text-amber-400 font-bold shrink-0 mt-0.5">•</span>
                     <span>
+                      สามารถ<strong className="font-semibold text-slate-800">ลากิจเป็นรายชั่วโมงได้ (1–7 ชม./วัน)</strong> เช่น ขอเข้าสาย 1 ชั่วโมง (คิด 1 วันทำงาน = 8 ชั่วโมง)
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="text-amber-400 font-bold shrink-0 mt-0.5">•</span>
+                    <span>
                       กรณีลาครบ 3 วันในปีนั้นๆ แล้ว มีเหตุหรือกิจที่ต้องลา ต้องได้รับการอนุมัติเป็นกรณีพิเศษจากผู้บริหาร
                     </span>
                   </li>
@@ -209,30 +215,26 @@ export default function LeavePolicyModal({
                     <span>Work From Home (WFH)</span>
                   </div>
                   <span className="rounded-full bg-blue-50 text-[#0066FF] border border-blue-200/80 px-2.5 py-0.5 text-xs font-semibold shrink-0 whitespace-nowrap">
-                    Check-in โดยตรง
+                    ยื่นใบขอ / Check-in ได้
                   </span>
                 </div>
 
                 <ul className="mt-3 space-y-2 text-xs sm:text-sm text-slate-600 leading-relaxed">
                   <li className="flex items-start gap-2">
                     <span className="text-blue-400 font-bold shrink-0 mt-0.5">•</span>
-                    <span>ไม่ต้องยื่นใบขออนุมัติล่วงหน้า สามารถกด Check-in (WFH) ได้ที่หน้าลงเวลาเข้างานโดยตรง</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="text-blue-400 font-bold shrink-0 mt-0.5">•</span>
                     <span>
-                      <strong className="font-semibold text-slate-800">ต้องแนบลิงก์ Google Meet</strong> ทุกครั้งเมื่อกด Check-in WFH
+                      <strong className="font-semibold text-slate-800">แบบยื่นใบขออนุญาต:</strong> แนะนำให้ยื่นผ่านระบบพร้อมแนบหลักฐาน/เหตุผลล่วงหน้าเพื่อให้หัวหน้าและ HR อนุมัติ
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-blue-400 font-bold shrink-0 mt-0.5">•</span>
-                    <span>สามารถดำเนินงานได้ตามปกติ</span>
+                    <span>
+                      <strong className="font-semibold text-slate-800">แบบกด Check-in ทันที:</strong> กรณีเหตุฉุกเฉินกระทันหัน (เช่น รถเสีย) สามารถกด Check-in WFH ที่หน้าลงเวลาได้ทันที โดย<strong className="font-semibold text-slate-800">ต้องแนบลิงก์ Google Meet</strong> ทุกครั้ง
+                    </span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-blue-400 font-bold shrink-0 mt-0.5">•</span>
-                    <span>
-                      <strong className="font-semibold text-slate-800">เปิดหน้าจอ Google Meet</strong> ระหว่างเวลาการทำงาน และสามารถติดต่อสื่อสารได้ตลอดเวลา
-                    </span>
+                    <span>สามารถดำเนินงานได้ตามปกติ และ<strong className="font-semibold text-slate-800">เปิดหน้าจอ Google Meet</strong> ระหว่างเวลาการทำงานให้ติดต่อสื่อสารได้ตลอดเวลา</span>
                   </li>
                 </ul>
               </div>
