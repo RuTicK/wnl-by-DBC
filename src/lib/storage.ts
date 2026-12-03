@@ -22,7 +22,9 @@ import {
 } from './mock-data';
 import {
   doesUserMatchEmail,
+  extractOffsiteDetails,
   extractWfhMeetLinkAndNote,
+  formatOffsiteCombinedNote,
   normalizeAndValidateMeetLink,
   parseEmailList,
   parseManagedDepartments,
@@ -727,8 +729,11 @@ export function attendanceToRow(a: AttendanceRecord): string[] {
     if (meetLink) {
       serializedNote = extraNote ? `${meetLink} • ${extraNote}` : meetLink;
     }
-  } else if (a.workLocation === 'offsite' && a.locationName?.trim() && !serializedNote) {
-    serializedNote = a.locationName.trim();
+  } else if (a.workLocation === 'offsite') {
+    const { locationName, companions, extraNote } = extractOffsiteDetails(a);
+    serializedNote =
+      formatOffsiteCombinedNote(locationName, companions, extraNote) ||
+      serializedNote;
   }
 
   return [
@@ -748,9 +753,14 @@ export function rowToAttendance(row: string[]): AttendanceRecord {
   const note = row[8] || undefined;
   const workLocation = ((row[7] as WorkLocationType) || 'office');
   let locationName: string | undefined = undefined;
+  let companions: string[] | undefined = undefined;
   let meetLink: string | undefined = undefined;
   if (workLocation === 'offsite' && note) {
-    locationName = note.includes(' • ') ? note.split(' • ')[0].trim() : note.trim();
+    const details = extractOffsiteDetails({ note });
+    locationName = details.locationName || undefined;
+    if (details.companions.length > 0) {
+      companions = details.companions;
+    }
   } else if (workLocation === 'wfh' && note) {
     const firstPart = note.includes(' • ') ? note.split(' • ')[0].trim() : note.trim();
     const checked = normalizeAndValidateMeetLink(firstPart);
@@ -768,6 +778,7 @@ export function rowToAttendance(row: string[]): AttendanceRecord {
     checkOutTime: row[6] || undefined,
     workLocation,
     locationName,
+    ...(companions && companions.length > 0 ? { companions } : {}),
     ...(meetLink ? { meetLink } : {}),
     note,
   };

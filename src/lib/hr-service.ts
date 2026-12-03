@@ -14,11 +14,13 @@ import {
   doesUserMatchEmail,
   DURATION_TYPE_META,
   ENABLE_WFA,
+  extractOffsiteDetails,
   extractWfhMeetLinkAndNote,
   filterLeavesForViewer,
   findOverlappingLeave,
   formatDaysWithHours,
   formatDurationLabel,
+  formatOffsiteCombinedNote,
   formatThaiDate,
   getAdditionalUserEmails,
   getBangkokNow,
@@ -38,6 +40,7 @@ import {
   parseDateUTC,
   parseEmailList,
   parseManagedDepartments,
+  parseOffsiteCompanions,
   roundLeaveDays,
   STANDARD_LEAVE_QUOTAS,
   SUPER_ADMIN_ALT_EMAIL,
@@ -969,22 +972,9 @@ export async function createLeaveRequest(
       };
     }
 
-    // 1. ตรวจสอบเงื่อนไขผ่านทดลองงาน 119 วัน (Probation Check) — ยกเว้น C-Level และ Admin
-    if (actor.role !== 'c_level' && actor.role !== 'admin') {
-      const probationCheck = checkProbationLeaveEligibility(
-        actor.startDate,
-        leaveType,
-        input.startDate
-      );
-      if (!probationCheck.allowed) {
-        return {
-          success: false as const,
-          error: probationCheck.error,
-        };
-      }
-    }
+    // เงื่อนไขสิทธิ์การลารายบุคคลจัดการโดยฝ่ายบุคคล/ผู้ดูแลระบบ (ไม่ล็อกอัตโนมัติด้วยเกณฑ์ 119 วัน)
 
-    // 2. ตรวจสอบวันลาซ้อนทับกับใบลาเดิม (เทียบเฉพาะวันทำการจริง และช่วงเวลารายชั่วโมง)
+    // ตรวจสอบวันลาซ้อนทับกับใบลาเดิม (เทียบเฉพาะวันทำการจริง และช่วงเวลารายชั่วโมง)
     const overlap = findOverlappingLeave(
       actor.id,
       input.startDate,
@@ -1334,31 +1324,22 @@ export async function sendGoogleChatOffsiteCheckInNotification(
   record: AttendanceRecord,
   actor: User,
   locationName?: string,
-  extraNote?: string
+  extraNote?: string,
+  companions?: string[]
 ): Promise<{ sent: boolean; error?: string }> {
   const webhook1 = getEffectiveGoogleChatWebhookUrl();
   if (!webhook1) {
     return { sent: false };
   }
 
+  const parsedDetails = extractOffsiteDetails(record);
   const effectiveLocation =
-    (locationName || '').trim() ||
-    record.locationName ||
-    (record.note && record.note.includes(' • ')
-      ? record.note.split(' • ')[0].trim()
-      : record.note) ||
-    '-';
-
-  let effectiveNote = (extraNote || '').trim();
-  if (!effectiveNote && record.note) {
-    if (record.locationName && record.note.startsWith(`${record.locationName} • `)) {
-      effectiveNote = record.note.slice(record.locationName.length + 3).trim();
-    } else if (record.note.startsWith(`${effectiveLocation} • `)) {
-      effectiveNote = record.note.slice(effectiveLocation.length + 3).trim();
-    } else if (record.note !== record.locationName && record.note !== effectiveLocation) {
-      effectiveNote = record.note.trim();
-    }
-  }
+    (locationName || '').trim() || parsedDetails.locationName || '-';
+  const effectiveCompanions = parseOffsiteCompanions(
+    companions && companions.length > 0 ? companions : parsedDetails.companions
+  );
+  const effectiveNote =
+    (extraNote || '').trim() || parsedDetails.extraNote || '';
 
   const lines = [
     '📍 *แจ้งเตือนการลงเวลาปฏิบัติงานนอกสถานที่ — วันนี้ลา by DBC*',
@@ -1368,6 +1349,9 @@ export async function sendGoogleChatOffsiteCheckInNotification(
     `⏰ *เวลา Check-in:* ${record.checkInTime} น.`,
     `📅 *วันที่:* ${formatThaiDate(record.date)}`,
     `📌 *สถานที่ / ลูกค้า:* ${effectiveLocation}`,
+    ...(effectiveCompanions.length > 0
+      ? [`👥 *ผู้ร่วมเดินทาง / ไปด้วยกัน:* ${effectiveCompanions.join(', ')}`]
+      : []),
     ...(effectiveNote ? [`💬 *หมายเหตุ / รายละเอียดงาน:* ${effectiveNote}`] : []),
     '✅ *สถานะ:* เช็คอินนอกสถานที่เรียบร้อยแล้ว (ไม่ต้องรออนุมัติ)',
   ];
@@ -2086,6 +2070,7 @@ export interface CheckInInput {
   checkInTime?: string; // HH:mm
   workLocation: WorkLocationType;
   locationName?: string; // สถานที่ปฏิบัติงาน / ชื่อลูกค้า / ชื่องานออกบูธ
+  companions?: string[] | string; // รายชื่อผู้ร่วมเดินทาง / คนที่ไปด้วย (สำหรับการ Check-in นอกสถานที่ / ออกบูธ)
   meetLink?: string; // ลิงก์ Google Meet (จำเป็นสำหรับการ Check-in WFH)
   note?: string; // หมายเหตุเพิ่มเติม
 }
@@ -2136,29 +2121,14 @@ export async function recordCheckIn(
       };
     }
 
-    // หากพนักงานยังไม่ผ่านโปร 119 วัน ห้าม Check-in แบบ WFH หรือ WFA (ยกเว้น C-Level และ Admin)
-    if (
-      actor.role !== 'c_level' &&
-      actor.role !== 'admin' &&
-      (workLocation === 'wfh' || workLocation === 'wfa')
-    ) {
-      const prob = checkProbationLeaveEligibility(
-        actor.startDate,
-        workLocation,
-        targetDate
-      );
-      if (!prob.allowed) {
-        return {
-          success: false as const,
-          error: prob.error,
-        };
-      }
-    }
-
     const locationName = (input.locationName || '').trim();
     const rawNote = (input.note || '').trim();
 
     let effectiveLocation = locationName;
+    const effectiveCompanions =
+      workLocation === 'offsite'
+        ? parseOffsiteCompanions(input.companions)
+        : [];
     let effectiveMeetLink: string | undefined = undefined;
     let effectiveExtraNote = rawNote;
 
@@ -2189,11 +2159,11 @@ export async function recordCheckIn(
 
     let combinedNote: string | undefined = undefined;
     if (workLocation === 'offsite') {
-      if (effectiveLocation && effectiveExtraNote) {
-        combinedNote = `${effectiveLocation} • ${effectiveExtraNote}`;
-      } else {
-        combinedNote = effectiveLocation || undefined;
-      }
+      combinedNote = formatOffsiteCombinedNote(
+        effectiveLocation,
+        effectiveCompanions,
+        effectiveExtraNote
+      );
     } else if (workLocation === 'wfh') {
       if (effectiveMeetLink && effectiveExtraNote) {
         combinedNote = `${effectiveMeetLink} • ${effectiveExtraNote}`;
@@ -2224,6 +2194,11 @@ export async function recordCheckIn(
         ? effectiveLocation || (isSameLocation ? existing.locationName : undefined)
         : undefined;
 
+      const nextCompanions =
+        isOffsite && effectiveCompanions.length > 0
+          ? effectiveCompanions
+          : undefined;
+
       const nextMeetLink = isWfh ? effectiveMeetLink : undefined;
 
       const nextNote =
@@ -2238,6 +2213,7 @@ export async function recordCheckIn(
         checkInTime: timeStr,
         workLocation,
         locationName: nextLocationName,
+        companions: nextCompanions,
         meetLink: nextMeetLink,
         note: nextNote,
       };
@@ -2256,6 +2232,7 @@ export async function recordCheckIn(
         appSheetAction: 'Edit' as const,
         workLocation,
         effectiveLocation,
+        effectiveCompanions,
         effectiveMeetLink,
         effectiveExtraNote,
       };
@@ -2273,6 +2250,9 @@ export async function recordCheckIn(
         workLocation === 'offsite'
           ? effectiveLocation || undefined
           : undefined,
+      ...(workLocation === 'offsite' && effectiveCompanions.length > 0
+        ? { companions: effectiveCompanions }
+        : {}),
       meetLink: workLocation === 'wfh' ? effectiveMeetLink : undefined,
       note: combinedNote,
     };
@@ -2292,6 +2272,7 @@ export async function recordCheckIn(
       appSheetAction: 'Add' as const,
       workLocation,
       effectiveLocation,
+      effectiveCompanions,
       effectiveMeetLink,
       effectiveExtraNote,
     };
@@ -2312,7 +2293,8 @@ export async function recordCheckIn(
       lockedRes.record,
       lockedRes.actor,
       lockedRes.effectiveLocation,
-      lockedRes.effectiveExtraNote
+      lockedRes.effectiveExtraNote,
+      lockedRes.effectiveCompanions
     );
   } else if (lockedRes.workLocation === 'wfh') {
     await sendGoogleChatWfhCheckInNotification(
@@ -2378,12 +2360,12 @@ export async function recordCheckOut(
           ? trimmedOutNote
           : `${existingWfhMeet} • ${trimmedOutNote}`;
       } else if (existing.workLocation === 'offsite' && existing.locationName) {
-        const startsWithLocation =
-          trimmedOutNote === existing.locationName ||
-          trimmedOutNote.startsWith(`${existing.locationName} • `);
-        nextNote = startsWithLocation
-          ? trimmedOutNote
-          : `${existing.locationName} • ${trimmedOutNote}`;
+        const existingOffsite = extractOffsiteDetails(existing);
+        nextNote = formatOffsiteCombinedNote(
+          existingOffsite.locationName || existing.locationName,
+          existingOffsite.companions,
+          trimmedOutNote
+        );
       } else {
         nextNote = trimmedOutNote;
       }

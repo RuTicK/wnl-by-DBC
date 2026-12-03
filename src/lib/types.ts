@@ -5,6 +5,7 @@ export const COMPANY_DEPARTMENTS = [
   'สำนักงาน',
   'Consult',
   'Marketing&BD',
+  'IT',
 ] as const;
 
 export type CompanyDepartment = (typeof COMPANY_DEPARTMENTS)[number];
@@ -160,6 +161,7 @@ export interface AttendanceRecord {
   checkOutTime?: string;// HH:mm
   workLocation: WorkLocationType; // 'office' | 'wfh' | 'wfa' | 'offsite'
   locationName?: string;// สถานที่ปฏิบัติงาน / ชื่อลูกค้า (สำหรับการ Check-in นอกสถานที่)
+  companions?: string[];// รายชื่อผู้ร่วมเดินทาง / คนที่ไปด้วย (สำหรับการ Check-in นอกสถานที่ / ออกบูธ)
   meetLink?: string;    // ลิงก์ Google Meet (จำเป็นสำหรับการ Check-in WFH)
   note?: string;        // หมายเหตุ / ชื่อลูกค้า / ลิงก์ Meet (ไม่เก็บพิกัด GPS หรือภาพถ่ายใบหน้าตาม PDPA)
 }

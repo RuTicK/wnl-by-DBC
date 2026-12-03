@@ -26,14 +26,22 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const { date, checkInTime, workLocation, locationName, meetLink, note } =
-      body;
+    const {
+      date,
+      checkInTime,
+      workLocation,
+      locationName,
+      companions,
+      meetLink,
+      note,
+    } = body;
 
     const res = await recordCheckIn(auth.user.id, {
       date,
       checkInTime,
       workLocation: workLocation || 'office',
       locationName,
+      companions,
       meetLink,
       note,
     });

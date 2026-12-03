@@ -849,7 +849,7 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
         expect(res.status, `leaveType=${badType}`).toBe(400);
       }
 
-      const upperWfhProbLeave = await leavesPost(
+      const upperWfhLeave = await leavesPost(
         new NextRequest('http://localhost:3000/api/leaves', {
           method: 'POST',
           headers: { cookie: probationCookie },
@@ -858,11 +858,11 @@ describe('WFA Hidden, WFH Check-in with Google Meet Link, and Dual Google Chat W
             durationType: 'full',
             startDate: '2026-11-12',
             endDate: '2026-11-12',
-            reason: 'probation WFH attempt',
+            reason: 'WFH normalized uppercase',
           }),
         })
       );
-      expect(upperWfhProbLeave.status).toBe(400);
+      expect(upperWfhLeave.status).toBe(200);
 
       const malformedLeaveRes = await leavesPost(
         new NextRequest('http://localhost:3000/api/leaves', {

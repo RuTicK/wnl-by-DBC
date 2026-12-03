@@ -84,17 +84,6 @@ export default function LeavePolicyModal({
 
         {/* Scrollable Policy Body */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 text-sm momentum-scroll bg-[#FAFBFD]">
-          {/* Probation Notice Banner */}
-          <div className="rounded-xl bg-amber-50/75 border border-amber-200/75 p-4 text-xs sm:text-sm text-amber-950 space-y-1.5">
-            <div className="font-semibold flex items-center gap-2 text-amber-900">
-              <Clock className="h-4 w-4 text-amber-600 shrink-0" />
-              <span>เกณฑ์การผ่านทดลองงาน: 119 วัน (Probation)</span>
-            </div>
-            <p className="text-amber-900/85 leading-relaxed">
-              พนักงานต้องปฏิบัติงานครบ <strong className="font-semibold">119 วัน</strong> จึงจะถือว่าผ่านการทดลองงาน โดยในช่วงระหว่างทดลองงานจะไม่สามารถใช้สิทธิ <strong className="font-semibold">ลาพักร้อน (Vacation) หรือ Work From Home (WFH)</strong> ได้ (สามารถใช้สิทธิลาป่วย ลากิจ หรือ ทำงานนอกสถานที่ได้ตามปกติ)
-            </p>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {/* 1. ลาป่วย (Sick Leave) */}
             <div className="rounded-xl border border-slate-200/80 bg-white p-4 sm:p-5 flex flex-col justify-between space-y-3">

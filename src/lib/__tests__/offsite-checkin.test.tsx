@@ -517,7 +517,7 @@ describe('Offsite Check-in Consolidation & Google Chat Notification Tests', () =
       );
 
       // Should display the locationName in the today status card
-      expect(html).toContain('หมายเหตุ / สถานที่:');
+      expect(html).toContain('สถานที่ / ออกบูธ:');
       expect(html).toContain('อิมแพ็ค เมืองทองธานี');
 
       // Should display the locationName on the daily board

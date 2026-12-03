@@ -634,22 +634,22 @@ export const DURATION_TYPE_META: Record<
   { label: string; shortLabel: string; daysWeight: number }
 > = {
   full: {
-    label: 'เต็มวัน (1 วัน)',
+    label: 'เต็มวัน',
     shortLabel: 'เต็มวัน',
     daysWeight: 1,
   },
   half_morning: {
-    label: 'ครึ่งวันเช้า (0.5 วัน)',
-    shortLabel: 'ครึ่งเช้า',
+    label: 'ครึ่งวันเช้า',
+    shortLabel: 'ครึ่งวันเช้า',
     daysWeight: 0.5,
   },
   half_afternoon: {
-    label: 'ครึ่งวันบ่าย (0.5 วัน)',
-    shortLabel: 'ครึ่งบ่าย',
+    label: 'ครึ่งวันบ่าย',
+    shortLabel: 'ครึ่งวันบ่าย',
     daysWeight: 0.5,
   },
   hourly: {
-    label: 'รายชั่วโมง (1–7 ชม.)',
+    label: 'รายชั่วโมง',
     shortLabel: 'รายชั่วโมง',
     daysWeight: 1 / WORKING_HOURS_PER_DAY,
   },
@@ -773,18 +773,22 @@ export function formatDaysWithHours(days: number): string {
   const rounded = roundLeaveDays(Math.max(0, days));
   const wholeDays = Math.floor(rounded);
   const remHours = Math.round((rounded - wholeDays) * WORKING_HOURS_PER_DAY);
-  if (remHours === 0 || remHours === 4) {
-    return `${rounded} วัน`;
+  if (remHours === WORKING_HOURS_PER_DAY) {
+    return `${wholeDays + 1} วัน`;
+  }
+  if (remHours === 0) {
+    return `${wholeDays} วัน`;
   }
   if (wholeDays === 0) {
-    return `${rounded} วัน (${remHours} ชม.)`;
+    return `${remHours} ชั่วโมง`;
   }
-  return `${rounded} วัน (${wholeDays} วัน ${remHours} ชม.)`;
+  return `${wholeDays} วัน ${remHours} ชั่วโมง`;
 }
 
 /**
  * แสดงคำอธิบายช่วงเวลาของใบลา เช่น
- * - full -> "เต็มวัน (1 วัน)"
+ * - full -> "เต็มวัน"
+ * - half_morning -> "ครึ่งวันเช้า"
  * - hourly -> "รายชั่วโมง (1 ชม. • 09:00–10:00)" หรือ "รายชั่วโมง (2 ชม.)"
  */
 export function formatDurationLabel(
@@ -806,8 +810,7 @@ export function formatDurationLabel(
       : `รายชั่วโมง (${hrs} ชม.)`;
   }
   if (req.durationType === 'full' && req.totalDays > 0 && req.totalDays < 1) {
-    const daysNum = roundLeaveDays(req.totalDays);
-    return short ? `${daysNum} วัน` : `ครึ่งวัน (${daysNum} วัน)`;
+    return formatDaysWithHours(req.totalDays);
   }
   const meta = DURATION_TYPE_META[req.durationType] || DURATION_TYPE_META.full;
   return short ? meta.shortLabel : meta.label;
@@ -2175,7 +2178,6 @@ export function generateQuotaSummaryCsv(
     'แผนก',
     'ตำแหน่ง',
     'วันที่เริ่มงาน',
-    'สถานะผ่านโปร (119 วัน)',
     'ปี',
     'โควต้าลาป่วย',
     'ใช้ไป (ลาป่วย)',
@@ -2201,9 +2203,6 @@ export function generateQuotaSummaryCsv(
     o.user.department,
     o.user.position,
     o.user.startDate,
-    o.probation.passed
-      ? 'ผ่านทดลองงานแล้ว'
-      : `ทดลองงาน (เหลือ ${o.probation.daysRemaining} วัน)`,
     o.year,
     o.quotas.sick.totalQuota,
     o.quotas.sick.usedDays,
@@ -2250,6 +2249,9 @@ export function generateAttendanceCsv(records: AttendanceRecord[]): string {
     if (r.workLocation === 'wfh') {
       const { meetLink, extraNote } = extractWfhMeetLinkAndNote(r);
       detail = [meetLink, extraNote].filter(Boolean).join(' • ') || '-';
+    } else if (r.workLocation === 'offsite') {
+      const { locationName, companions, extraNote } = extractOffsiteDetails(r);
+      detail = formatOffsiteCombinedNote(locationName, companions, extraNote) || '-';
     }
     return [
       r.id,
@@ -2270,4 +2272,144 @@ export function generateAttendanceCsv(records: AttendanceRecord[]): string {
   ];
 
   return '\uFEFF' + lines.join('\r\n');
+}
+
+export const OFFSITE_COMPANIONS_PREFIX = 'ผู้ร่วมเดินทาง:';
+
+/**
+ * แปลงและตัดรายชื่อซ้ำของผู้ร่วมเดินทาง (คนที่ไปออกบูธ/นอกสถานที่ด้วยกัน)
+ */
+export function parseOffsiteCompanions(
+  raw?: string | string[] | null
+): string[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,;\n]/)
+      : [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    const clean = String(item ?? '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
+/**
+ * สร้างข้อความ note รวมสำหรับ Check-in นอกสถานที่/ออกบูธ โดยเก็บชื่อสถานที่, ผู้ร่วมเดินทาง และหมายเหตุ
+ */
+export function formatOffsiteCombinedNote(
+  locationName?: string,
+  companions?: string[],
+  extraNote?: string
+): string | undefined {
+  const cleanLoc = (locationName || '').trim();
+  const cleanCompanions = parseOffsiteCompanions(companions);
+  const cleanExtra = (extraNote || '').trim();
+  const parts: string[] = [];
+  if (cleanLoc) parts.push(cleanLoc);
+  if (cleanCompanions.length > 0) {
+    parts.push(`${OFFSITE_COMPANIONS_PREFIX} ${cleanCompanions.join(', ')}`);
+  }
+  if (cleanExtra) parts.push(cleanExtra);
+  return parts.length > 0 ? parts.join(' • ') : undefined;
+}
+
+/**
+ * แยกชื่อสถานที่, รายชื่อผู้ร่วมเดินทาง (คนที่ไปด้วย) และหมายเหตุเพิ่มเติมออกจาก AttendanceRecord นอกสถานที่
+ */
+export function extractOffsiteDetails(
+  record: Pick<AttendanceRecord, 'locationName' | 'companions' | 'note'>
+): { locationName: string; companions: string[]; extraNote: string } {
+  const rawNote = (record.note || '').trim();
+  const segments = rawNote
+    ? rawNote
+        .split(' • ')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  let locationName = (record.locationName || '').trim();
+  let companions = parseOffsiteCompanions(record.companions);
+  const extraParts: string[] = [];
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.startsWith(OFFSITE_COMPANIONS_PREFIX)) {
+      const parsedFromNote = parseOffsiteCompanions(
+        seg.slice(OFFSITE_COMPANIONS_PREFIX.length)
+      );
+      if (companions.length === 0 && parsedFromNote.length > 0) {
+        companions = parsedFromNote;
+      }
+      continue;
+    }
+    if (!locationName && i === 0) {
+      locationName = seg;
+      continue;
+    }
+    if (locationName && seg === locationName && extraParts.length === 0) {
+      continue;
+    }
+    extraParts.push(seg);
+  }
+
+  return {
+    locationName,
+    companions,
+    extraNote: extraParts.join(' • '),
+  };
+}
+
+/**
+ * คืนรายชื่อผู้อนุมัติที่ใบลาหรือคำขอคืนวันลากำลังรอการอนุมัติอยู่จริงตามสายบังคับบัญชา
+ * (เช่น รายชื่อหัวหน้าแผนก / ผู้บริหารที่รักษาการ / C-Level / ฝ่ายบุคคล HR)
+ */
+export function getPendingApproverNames(
+  leave: LeaveRequest,
+  users: SafeUser[],
+  options?: { forStep?: 'step1' | 'step2'; forReturn?: boolean }
+): string[] {
+  if (!Array.isArray(users) || users.length === 0) return [];
+
+  if (options?.forReturn) {
+    if (!leave.returnRequest) return [];
+    const primary = users.filter(
+      (u) =>
+        u.role !== 'admin' &&
+        checkReturnApprovalPermission(leave, u).allowed
+    );
+    const chosen =
+      primary.length > 0
+        ? primary
+        : users.filter((u) => checkReturnApprovalPermission(leave, u).allowed);
+    return chosen.map((u) => u.name).filter(Boolean);
+  }
+
+  let simulatedLeave = leave;
+  if (options?.forStep === 'step1') {
+    const step1Status: LeaveStatus =
+      leave.requesterRole === 'manager' || leave.requesterRole === 'hr'
+        ? 'pending_c_level'
+        : 'pending_manager';
+    simulatedLeave = { ...leave, status: step1Status };
+  } else if (options?.forStep === 'step2') {
+    simulatedLeave = { ...leave, status: 'pending_hr' };
+  }
+
+  const primary = users.filter(
+    (u) =>
+      u.role !== 'admin' &&
+      checkApprovalPermission(simulatedLeave, u).allowed
+  );
+  const chosen =
+    primary.length > 0
+      ? primary
+      : users.filter((u) => checkApprovalPermission(simulatedLeave, u).allowed);
+  return chosen.map((u) => u.name).filter(Boolean);
 }

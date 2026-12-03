@@ -577,7 +577,7 @@ export default function HrManagementView({
 
     if (empRole !== 'c_level' && empRole !== 'admin' && !trimmedDepartment) {
       const msg =
-        'กรุณาเลือกฝ่าย / แผนกจากรายการ (AE, สำนักงาน, Consult, Marketing&BD)';
+        'กรุณาเลือกฝ่าย / แผนกจากรายการ (AE, สำนักงาน, Consult, Marketing&BD, IT)';
       setDeptValidationError(msg);
       setModalError(msg);
       setIsDeptDropdownOpen(true);
@@ -844,7 +844,7 @@ export default function HrManagementView({
                   <th className="py-3.5 px-4 min-w-[220px]">Google Email / EN</th>
                   <th className="py-3.5 px-3">บทบาท</th>
                   <th className="py-3.5 px-3 min-w-[140px]">ฝ่าย / ตำแหน่ง</th>
-                  <th className="py-3.5 px-3">เริ่มงาน (โปร 119 วัน)</th>
+                  <th className="py-3.5 px-3">วันที่เริ่มงาน</th>
                   <th className="py-3.5 px-3 text-center">
                     โควต้า (ป่วย/กิจ/พักร้อน)
                   </th>
@@ -956,27 +956,14 @@ export default function HrManagementView({
                           })()}
                       </td>
                       <td className="py-3.5 px-3 whitespace-nowrap">
-                        {u.role === 'c_level' || u.role === 'admin' || !u.startDate ? (
-                          <span className="inline-flex items-center rounded-md bg-purple-50 border border-purple-200/70 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
-                            ผู้บริหาร (ไม่เช็คโปร)
-                          </span>
+                        {u.startDate ? (
+                          <div className="font-mono text-xs text-slate-700 font-semibold tabular-nums">
+                            {u.startDate}
+                          </div>
                         ) : (
-                          <>
-                            <div className="font-mono text-xs text-slate-700 font-semibold tabular-nums">
-                              {u.startDate}
-                            </div>
-                            <div className="mt-1">
-                              {prob.passed ? (
-                                <span className="text-[11px] font-semibold text-emerald-700">
-                                  ✓ ผ่านโปรแล้ว ({prob.daysWorked} วัน)
-                                </span>
-                              ) : (
-                                <span className="text-[11px] font-semibold text-amber-700">
-                                  ทดลองงาน (เหลือ {prob.daysRemaining} วัน)
-                                </span>
-                              )}
-                            </div>
-                          </>
+                          <span className="inline-flex items-center rounded-md bg-purple-50 border border-purple-200/70 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
+                            ผู้บริหาร
+                          </span>
                         )}
                       </td>
                       <td className="py-3.5 px-3 text-center font-semibold text-slate-700 text-xs sm:text-sm tabular-nums whitespace-nowrap">
@@ -1465,9 +1452,7 @@ export default function HrManagementView({
                         (ไม่บังคับสำหรับผู้บริหาร)
                       </span>
                     ) : (
-                      <span className="text-xs font-normal text-slate-400">
-                        (โปร 119 วัน) <span className="text-rose-500">*</span>
-                      </span>
+                      <span className="text-rose-500">*</span>
                     )}
                   </label>
                   <input

@@ -67,7 +67,7 @@ describe('Modern Clean UI Redesign & Edge-Case Verification', () => {
     quotas: STANDARD_LEAVE_QUOTAS,
   };
 
-  it('shows probation block status (never contradictory "พร้อมยื่นคำขอ") in LeaveRequestModal and avoids truncating WFH/WFA labels', () => {
+  it('hides 119-day probation lock banner in LeaveRequestModal and avoids truncating WFH/WFA labels', () => {
     const probationQuota = calculateUserQuotaSummary(
       probationEmployee,
       [],
@@ -87,8 +87,9 @@ describe('Modern Clean UI Redesign & Edge-Case Verification', () => {
       />
     );
 
-    expect(probationHtml).toContain('ติดเงื่อนไขทดลองงาน');
-    expect(probationHtml).not.toContain('พร้อมยื่นคำขอ');
+    expect(probationHtml).not.toContain('119 วัน');
+    expect(probationHtml).not.toContain('ติดเงื่อนไขทดลองงาน');
+    expect(probationHtml).toContain('พร้อมยื่นคำขอ');
     // WFH & WFA labels should not be clipped by truncate on mobile cards
     expect(probationHtml).not.toContain(
       'leading-snug truncate">Work From Home'

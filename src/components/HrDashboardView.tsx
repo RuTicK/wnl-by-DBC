@@ -563,7 +563,7 @@ export default function HrDashboardView({
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-100 text-slate-500 font-semibold text-xs whitespace-nowrap">
                 <th className="py-3.5 px-5 min-w-[220px]">พนักงาน (TH / EN / Email)</th>
-                <th className="py-3.5 px-4 min-w-[180px]">แผนก / เริ่มงาน (โปร 119 วัน)</th>
+                <th className="py-3.5 px-4 min-w-[180px]">แผนก / วันที่เริ่มงาน</th>
                 <th className="py-3.5 px-3 text-center">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2 w-2 rounded-full bg-rose-500" />
@@ -625,19 +625,13 @@ export default function HrDashboardView({
                       {row.user.position}
                     </div>
                     <div className="mt-1.5">
-                      {row.user.role === 'c_level' ||
-                      row.user.role === 'admin' ||
-                      !row.user.startDate ? (
-                        <span className="inline-flex whitespace-nowrap items-center rounded-md bg-purple-50 border border-purple-200/70 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
-                          ผู้บริหาร (ไม่ติดเงื่อนไขโปร)
-                        </span>
-                      ) : row.probation.passed ? (
-                        <span className="inline-flex whitespace-nowrap items-center rounded-md bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                          ผ่านโปรแล้ว ({formatThaiDate(row.user.startDate, true)})
+                      {row.user.startDate ? (
+                        <span className="inline-flex whitespace-nowrap items-center rounded-md bg-slate-100 border border-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                          เริ่มงาน {formatThaiDate(row.user.startDate, true)}
                         </span>
                       ) : (
-                        <span className="inline-flex whitespace-nowrap items-center rounded-md bg-amber-50 border border-amber-200/70 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          ทดลองงาน (เหลือ {row.probation.daysRemaining} วัน)
+                        <span className="inline-flex whitespace-nowrap items-center rounded-md bg-purple-50 border border-purple-200/70 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
+                          ผู้บริหาร
                         </span>
                       )}
                     </div>

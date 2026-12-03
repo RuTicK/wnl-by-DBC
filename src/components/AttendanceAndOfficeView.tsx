@@ -21,13 +21,14 @@ import {
 } from 'lucide-react';
 import {
   ENABLE_WFA,
+  extractOffsiteDetails,
   extractWfhMeetLinkAndNote,
   formatThaiDate,
   getBangkokNow,
-  getProbationInfo,
   isLeaveActiveOnDate,
   LEAVE_TYPE_META,
   normalizeAndValidateMeetLink,
+  parseOffsiteCompanions,
   ROLE_META,
   WORK_LOCATION_META,
 } from '@/lib/leave-utils';
@@ -52,6 +53,7 @@ interface AttendanceAndOfficeViewProps {
     checkInTime?: string;
     workLocation: WorkLocationType;
     locationName?: string;
+    companions?: string[];
     meetLink?: string;
     note?: string;
   }) => Promise<{ success: boolean; error?: string }>;
@@ -96,6 +98,8 @@ export default function AttendanceAndOfficeView({
       : mobileBoardTab;
   const [isOffsiteModalOpen, setIsOffsiteModalOpen] = useState<boolean>(false);
   const [offsiteLocation, setOffsiteLocation] = useState<string>('');
+  const [offsiteCompanions, setOffsiteCompanions] = useState<string[]>([]);
+  const [companionSearch, setCompanionSearch] = useState<string>('');
   const [offsiteNote, setOffsiteNote] = useState<string>('');
   const [offsiteError, setOffsiteError] = useState<string | null>(null);
   const [isWfhModalOpen, setIsWfhModalOpen] = useState<boolean>(false);
@@ -135,13 +139,30 @@ export default function AttendanceAndOfficeView({
     return () => clearInterval(timer);
   }, []);
 
-  const myProbation = useMemo(() => {
-    const info = getProbationInfo(currentUser.startDate, todayStr);
-    if (currentUser.role === 'c_level' || currentUser.role === 'admin') {
-      return { ...info, passed: true, daysRemaining: 0 };
-    }
-    return info;
-  }, [currentUser.role, currentUser.startDate, todayStr]);
+  const availableCompanionUsers = useMemo(() => {
+    const q = companionSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      if (u.id === currentUser.id) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        (u.englishName || '').toLowerCase().includes(q) ||
+        (u.department || '').toLowerCase().includes(q)
+      );
+    });
+  }, [users, currentUser.id, companionSearch]);
+
+  const toggleOffsiteCompanion = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setOffsiteCompanions((prev) => {
+      const exists = prev.some((c) => c.toLowerCase() === clean.toLowerCase());
+      if (exists) {
+        return prev.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+      }
+      return parseOffsiteCompanions([...prev, clean]);
+    });
+  };
 
   const myTodayRecord = useMemo(
     () =>
@@ -290,34 +311,20 @@ export default function AttendanceAndOfficeView({
 
   const handleOpenOffsiteModal = () => {
     const isCurrentOffsite = myTodayRecord?.workLocation === 'offsite';
-    let initLoc = myTodayRecord?.locationName || '';
-    let initExtra = '';
+    const parsed = isCurrentOffsite && myTodayRecord
+      ? extractOffsiteDetails(myTodayRecord)
+      : { locationName: '', companions: [], extraNote: '' };
 
-    if (isCurrentOffsite && myTodayRecord?.note) {
-      if (myTodayRecord.note.includes(' • ')) {
-        const parts = myTodayRecord.note.split(' • ');
-        if (!initLoc) initLoc = parts[0].trim();
-        initExtra = parts.slice(1).join(' • ').trim();
-      } else if (!initLoc) {
-        initLoc = myTodayRecord.note.trim();
-      }
-    }
-
-    setOffsiteLocation(initLoc);
-    setOffsiteNote(initExtra);
+    setOffsiteLocation(parsed.locationName);
+    setOffsiteCompanions(parsed.companions);
+    setCompanionSearch('');
+    setOffsiteNote(parsed.extraNote);
     setOffsiteError(null);
     setIsOffsiteModalOpen(true);
   };
 
   const handleOpenWfhModal = () => {
     setFeedback(null);
-    if (!myProbation.passed) {
-      setFeedback({
-        type: 'error',
-        message: `ช่วงทดลองงาน (< 119 วัน) ยังไม่สามารถเลือกลงเวลา WFH ได้ (เริ่มงาน ${formatThaiDate(myProbation.startDate, true)} ผ่านโปร ${formatThaiDate(myProbation.passDate, true)})`,
-      });
-      return;
-    }
 
     const isCurrentWfh = myTodayRecord?.workLocation === 'wfh';
     const extracted = isCurrentWfh
@@ -332,15 +339,6 @@ export default function AttendanceAndOfficeView({
   const handleDirectCheckIn = async (loc: WorkLocationType) => {
     setFeedback(null);
     if (loc === 'wfa' && !ENABLE_WFA) {
-      return;
-    }
-    if (!myProbation.passed && (loc === 'wfh' || loc === 'wfa')) {
-      setFeedback({
-        type: 'error',
-        message: `ช่วงทดลองงาน (< 119 วัน) ยังไม่สามารถเลือกลงเวลา ${
-          ENABLE_WFA ? 'WFH หรือ WFA' : 'WFH'
-        } ได้ (เริ่มงาน ${formatThaiDate(myProbation.startDate, true)} ผ่านโปร ${formatThaiDate(myProbation.passDate, true)})`,
-      });
       return;
     }
     if (loc === 'wfh') {
@@ -440,6 +438,7 @@ export default function AttendanceAndOfficeView({
         checkInTime: effectiveCheckInTime,
         workLocation: 'offsite',
         locationName: offsiteLocation.trim(),
+        companions: offsiteCompanions.length > 0 ? offsiteCompanions : undefined,
         note: offsiteNote.trim() || undefined,
       });
       if (!res.success) {
@@ -447,6 +446,8 @@ export default function AttendanceAndOfficeView({
       } else {
         setIsOffsiteModalOpen(false);
         setOffsiteLocation('');
+        setOffsiteCompanions([]);
+        setCompanionSearch('');
         setOffsiteNote('');
         setShowLocationPicker(false);
         setFeedback({
@@ -569,16 +570,6 @@ export default function AttendanceAndOfficeView({
               </div>
             </div>
 
-            {!myProbation.passed && (
-              <div className="rounded-xl bg-amber-50/80 border border-amber-200/70 px-3.5 py-2.5 text-xs font-medium text-amber-900 flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
-                <span>
-                  ช่วงทดลองงาน ({myProbation.daysWorked}/119 วัน): ยังไม่สามารถเลือก{' '}
-                  {ENABLE_WFA ? 'WFH / WFA' : 'WFH'} ได้
-                </span>
-              </div>
-            )}
-
             {/* If Already Checked in Today */}
             {myTodayRecord ? (
               <div className="space-y-3.5">
@@ -663,6 +654,41 @@ export default function AttendanceAndOfficeView({
                             <div className="text-slate-600">
                               <span className="font-semibold text-slate-900">หมายเหตุ:</span>{' '}
                               {extraNote}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (myTodayRecord.workLocation === 'offsite') {
+                      const details = extractOffsiteDetails(myTodayRecord);
+                      if (
+                        !details.locationName &&
+                        details.companions.length === 0 &&
+                        !details.extraNote
+                      ) {
+                        return null;
+                      }
+                      return (
+                        <div className="rounded-xl bg-white p-3 text-xs sm:text-sm text-slate-700 border border-teal-200/70 space-y-1.5">
+                          {details.locationName && (
+                            <div>
+                              <span className="font-semibold text-slate-900">สถานที่ / ออกบูธ:</span>{' '}
+                              {details.locationName}
+                            </div>
+                          )}
+                          {details.companions.length > 0 && (
+                            <div className="flex items-start gap-1.5 text-teal-800">
+                              <Users className="h-3.5 w-3.5 text-teal-600 shrink-0 mt-0.5" />
+                              <span>
+                                <span className="font-semibold">ผู้ร่วมเดินทาง:</span>{' '}
+                                {details.companions.join(', ')}
+                              </span>
+                            </div>
+                          )}
+                          {details.extraNote && (
+                            <div className="text-slate-600">
+                              <span className="font-semibold text-slate-900">หมายเหตุ:</span>{' '}
+                              {details.extraNote}
                             </div>
                           )}
                         </div>
@@ -773,14 +799,12 @@ export default function AttendanceAndOfficeView({
                   {/* 2. WFH Button (opens WFH modal requiring Google Meet link - instant emergency WFH) */}
                   <button
                     type="button"
-                    disabled={submitting || !myProbation.passed}
+                    disabled={submitting}
                     onClick={handleOpenWfhModal}
-                    className={`group rounded-xl border p-3.5 text-left transition min-h-[84px] flex flex-col justify-between disabled:opacity-55 disabled:cursor-not-allowed ${
-                      !myProbation.passed
-                        ? 'border-slate-200/70 bg-slate-50 cursor-not-allowed'
-                        : myTodayRecord?.workLocation === 'wfh'
-                          ? 'border-[#0066FF] bg-blue-50/60 ring-2 ring-blue-500/15 cursor-pointer active:scale-[0.98]'
-                          : 'border-slate-200/90 bg-white hover:border-blue-300 hover:bg-blue-50/30 cursor-pointer active:scale-[0.98]'
+                    className={`group rounded-xl border p-3.5 text-left transition min-h-[84px] flex flex-col justify-between disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer active:scale-[0.98] ${
+                      myTodayRecord?.workLocation === 'wfh'
+                        ? 'border-[#0066FF] bg-blue-50/60 ring-2 ring-blue-500/15'
+                        : 'border-slate-200/90 bg-white hover:border-blue-300 hover:bg-blue-50/30'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
@@ -798,11 +822,9 @@ export default function AttendanceAndOfficeView({
                         WFH
                       </div>
                       <div className="text-[11px] text-slate-500 font-medium truncate">
-                        {!myProbation.passed
-                          ? 'รอผ่านโปร 119 วัน'
-                          : submitting
-                            ? 'กำลังบันทึก...'
-                            : 'กด WFH ทันที (แนบลิงก์ Meet)'}
+                        {submitting
+                          ? 'กำลังบันทึก...'
+                          : 'กด WFH ทันที (แนบลิงก์ Meet)'}
                       </div>
                     </div>
                   </button>
@@ -846,14 +868,12 @@ export default function AttendanceAndOfficeView({
                   {ENABLE_WFA && (
                     <button
                       type="button"
-                      disabled={submitting || !myProbation.passed}
+                      disabled={submitting}
                       onClick={() => handleDirectCheckIn('wfa')}
-                      className={`group rounded-xl border p-3.5 text-left transition min-h-[84px] flex flex-col justify-between disabled:opacity-55 disabled:cursor-not-allowed ${
-                        !myProbation.passed
-                          ? 'border-slate-200/70 bg-slate-50 cursor-not-allowed'
-                          : myTodayRecord?.workLocation === 'wfa'
-                            ? 'border-violet-500 bg-violet-50/60 ring-2 ring-violet-500/15 cursor-pointer active:scale-[0.98]'
-                            : 'border-slate-200/90 bg-white hover:border-violet-300 hover:bg-violet-50/30 cursor-pointer active:scale-[0.98]'
+                      className={`group rounded-xl border p-3.5 text-left transition min-h-[84px] flex flex-col justify-between disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer active:scale-[0.98] ${
+                        myTodayRecord?.workLocation === 'wfa'
+                          ? 'border-violet-500 bg-violet-50/60 ring-2 ring-violet-500/15'
+                          : 'border-slate-200/90 bg-white hover:border-violet-300 hover:bg-violet-50/30'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
@@ -871,11 +891,9 @@ export default function AttendanceAndOfficeView({
                           WFA
                         </div>
                         <div className="text-[11px] text-slate-500 font-medium truncate">
-                          {!myProbation.passed
-                            ? 'รอผ่านโปร 119 วัน'
-                            : submitting
-                              ? 'กำลังบันทึก...'
-                              : 'ทำงานต่างจังหวัด/ที่อื่น'}
+                          {submitting
+                            ? 'กำลังบันทึก...'
+                            : 'ทำงานต่างจังหวัด/ที่อื่น'}
                         </div>
                       </div>
                     </button>
@@ -1284,46 +1302,65 @@ export default function AttendanceAndOfficeView({
                 </div>
               ) : (
                 <>
-                  {dailyBoard.offsiteClient.map(({ user, record, leave }) => (
-                    <div
-                      key={`offsite-${user.id}`}
-                      className="px-4 py-3 hover:bg-teal-50/30 transition space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <UserAvatar
-                            name={user.name}
-                            avatarUrl={user.avatarUrl}
-                            sizeClass="h-8 w-8"
-                            roundedClass="rounded-full"
-                            textClass="text-xs"
-                          />
-                          <div className="min-w-0">
-                            <div className="font-semibold text-sm text-slate-900 truncate">
-                              {user.name}
-                            </div>
-                            <div className="text-xs text-slate-400 truncate">
-                              {user.department} · {user.position}
+                  {dailyBoard.offsiteClient.map(({ user, record, leave }) => {
+                    const offsiteDetails = record
+                      ? extractOffsiteDetails(record)
+                      : { locationName: '', companions: [], extraNote: '' };
+                    const primaryText =
+                      offsiteDetails.locationName ||
+                      leave?.locationDetail ||
+                      leave?.reason ||
+                      'ปฏิบัติงานนอกสถานที่';
+                    return (
+                      <div
+                        key={`offsite-${user.id}`}
+                        className="px-4 py-3 hover:bg-teal-50/30 transition space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <UserAvatar
+                              name={user.name}
+                              avatarUrl={user.avatarUrl}
+                              sizeClass="h-8 w-8"
+                              roundedClass="rounded-full"
+                              textClass="text-xs"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-sm text-slate-900 truncate">
+                                {user.name}
+                              </div>
+                              <div className="text-xs text-slate-400 truncate">
+                                {user.department} · {user.position}
+                              </div>
                             </div>
                           </div>
+                          <span className="rounded-lg bg-teal-50 border border-teal-200/80 px-2 py-0.5 text-[11px] font-semibold text-teal-700 shrink-0 tabular-nums">
+                            พบลูกค้า/ออกบูธ
+                            {record ? ` (${record.checkInTime})` : ''}
+                          </span>
                         </div>
-                        <span className="rounded-lg bg-teal-50 border border-teal-200/80 px-2 py-0.5 text-[11px] font-semibold text-teal-700 shrink-0 tabular-nums">
-                          พบลูกค้า/ออกบูธ
-                          {record ? ` (${record.checkInTime})` : ''}
-                        </span>
+                        <div className="text-xs text-teal-900 bg-teal-50/50 rounded-lg px-2.5 py-1.5 border border-teal-100 space-y-1">
+                          <div className="flex items-start gap-1.5">
+                            <MapPin className="h-3.5 w-3.5 text-teal-600 shrink-0 mt-0.5" />
+                            <span className="font-medium">
+                              {primaryText}
+                              {offsiteDetails.extraNote
+                                ? ` • ${offsiteDetails.extraNote}`
+                                : ''}
+                            </span>
+                          </div>
+                          {offsiteDetails.companions.length > 0 && (
+                            <div className="flex items-start gap-1.5 text-teal-800/90">
+                              <Users className="h-3.5 w-3.5 text-teal-600 shrink-0 mt-0.5" />
+                              <span>
+                                ไปด้วยกัน: <strong>{offsiteDetails.companions.join(', ')}</strong>
+                              </span>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs text-teal-900 bg-teal-50/50 rounded-lg px-2.5 py-1.5 border border-teal-100 flex items-start gap-1.5">
-                        <MapPin className="h-3.5 w-3.5 text-teal-600 shrink-0 mt-0.5" />
-                        <span className="font-medium">
-                          {record?.note ||
-                            record?.locationName ||
-                            leave?.locationDetail ||
-                            leave?.reason ||
-                            'ปฏิบัติงานนอกสถานที่'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {dailyBoard.remoteWfhWfa.map(
                     ({ user, record, leave, locationType }) => {
@@ -1767,6 +1804,95 @@ export default function AttendanceAndOfficeView({
                   placeholder="เช่น บจก. สยามเทค (สีลม), ศูนย์สิริกิติ์"
                   className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 hover:border-slate-300 focus:border-teal-600 focus:ring-4 focus:ring-teal-500/10 focus:outline-hidden transition"
                 />
+              </div>
+
+              {/* Field: Companions / คนที่ไปด้วย (Optional) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="offsite-companion-search"
+                    className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-700"
+                  >
+                    <Users className="h-4 w-4 text-teal-600 shrink-0" />
+                    <span>คนที่ไปด้วย / ผู้ร่วมเดินทาง (ไม่บังคับ)</span>
+                  </label>
+                  {offsiteCompanions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOffsiteCompanions([])}
+                      className="text-[11px] font-semibold text-slate-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      ล้างทั้งหมด ({offsiteCompanions.length})
+                    </button>
+                  )}
+                </div>
+
+                {offsiteCompanions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {offsiteCompanions.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200/80 px-2.5 py-1 text-xs font-semibold text-teal-800"
+                      >
+                        <span>{name}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleOffsiteCompanion(name)}
+                          aria-label={`ลบ ${name}`}
+                          className="rounded-full p-0.5 text-teal-600 hover:bg-teal-200/70 hover:text-teal-900 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="offsite-companion-search"
+                    type="text"
+                    value={companionSearch}
+                    onChange={(e) => setCompanionSearch(e.target.value)}
+                    placeholder="ค้นหาชื่อเพื่อนร่วมงานที่ไปด้วยกัน..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-8 pr-3 py-2 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 hover:border-slate-300 focus:border-teal-600 focus:bg-white focus:outline-hidden transition"
+                  />
+                </div>
+
+                {availableCompanionUsers.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto momentum-scroll rounded-xl border border-slate-200/80 bg-slate-50/50 p-2 flex flex-wrap gap-1.5">
+                    {availableCompanionUsers.map((u) => {
+                      const selected = offsiteCompanions.some(
+                        (c) => c.toLowerCase() === u.name.trim().toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => toggleOffsiteCompanion(u.name)}
+                          aria-pressed={selected}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                            selected
+                              ? 'border-teal-600 bg-teal-600 text-white shadow-xs'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-teal-300 hover:bg-teal-50/60'
+                          }`}
+                        >
+                          <span>{u.name}</span>
+                          {u.department && (
+                            <span
+                              className={`text-[10px] ${
+                                selected ? 'text-teal-100' : 'text-slate-400'
+                              }`}
+                            >
+                              ({u.department})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Field: Extra Note (Optional) */}

@@ -182,8 +182,8 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
     expect(html).toContain('วันนี้');
   });
 
-  it('locks department selection when adding an employee to the 4 fixed departments (AE, สำนักงาน, Consult, Marketing&BD)', () => {
-    expect(COMPANY_DEPARTMENTS).toEqual(['AE', 'สำนักงาน', 'Consult', 'Marketing&BD']);
+  it('locks department selection when adding an employee to the 5 fixed departments (AE, สำนักงาน, Consult, Marketing&BD, IT)', () => {
+    expect(COMPANY_DEPARTMENTS).toEqual(['AE', 'สำนักงาน', 'Consult', 'Marketing&BD', 'IT']);
     const hrMgmtPath = path.resolve(__dirname, '../../components/HrManagementView.tsx');
     const hrMgmtContent = fs.readFileSync(hrMgmtPath, 'utf-8');
     expect(hrMgmtContent).not.toContain('hr-dept-options');
@@ -249,17 +249,18 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
     expect(openAddHtml).toContain('scroll-mb-6');
     expect(openAddHtml).toContain('invisible select-none');
     const optionCount = (openAddHtml.match(/role="option"/g) || []).length;
-    expect(optionCount).toBe(4);
-    expect((openAddHtml.match(/tabindex="-1"/gi) || []).length).toBe(4);
+    expect(optionCount).toBe(5);
+    expect((openAddHtml.match(/tabindex="-1"/gi) || []).length).toBe(5);
     expect(openAddHtml).toContain('AE');
     expect(openAddHtml).toContain('สำนักงาน');
     expect(openAddHtml).toContain('Consult');
     expect(openAddHtml).toContain('Marketing&amp;BD');
+    expect(openAddHtml).toContain('IT');
     expect(openAddHtml).not.toContain('(ฝ่ายเดิม)');
   });
 
   it('handles DepartmentDropdown edit mode with legacy departments, whitespace edge cases, and validation error state', () => {
-    // Legacy department preserved with "(ฝ่ายเดิม)" marker alongside 4 official options
+    // Legacy department preserved with "(ฝ่ายเดิม)" marker alongside 5 official options
     const legacyOpenHtml = renderToStaticMarkup(
       <DepartmentDropdown
         value="IT Officer"
@@ -269,7 +270,7 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
       />
     );
     expect(legacyOpenHtml).toContain('IT Officer (ฝ่ายเดิม)');
-    expect((legacyOpenHtml.match(/role="option"/g) || []).length).toBe(5);
+    expect((legacyOpenHtml.match(/role="option"/g) || []).length).toBe(6);
 
     // Trimmed official department value matches official option with aria-selected="true"
     const paddedOfficialHtml = renderToStaticMarkup(
@@ -282,7 +283,7 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
     );
     expect(paddedOfficialHtml).not.toContain('(ฝ่ายเดิม)');
     expect(paddedOfficialHtml).toContain('aria-selected="true"');
-    expect((paddedOfficialHtml.match(/role="option"/g) || []).length).toBe(4);
+    expect((paddedOfficialHtml.match(/role="option"/g) || []).length).toBe(5);
 
     // Whitespace-only legacyDepartment should NOT add a blank option
     const blankLegacyHtml = renderToStaticMarkup(
@@ -293,7 +294,7 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
         defaultOpen={true}
       />
     );
-    expect((blankLegacyHtml.match(/role="option"/g) || []).length).toBe(4);
+    expect((blankLegacyHtml.match(/role="option"/g) || []).length).toBe(5);
 
     // Closed validation error state marks aria-invalid and renders Thai error below trigger
     const closedErrorHtml = renderToStaticMarkup(

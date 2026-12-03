@@ -233,7 +233,7 @@ describe('Meeting Requirements Suite: Check-in Privacy, Dual WFH, Hourly Persona
       expect(policyHtml).toContain('แบบกด Check-in ทันที');
     });
 
-    it('still supports emergency WFH Check-in with Google Meet link and blocks probation users from both WFH modes', async () => {
+    it('still supports emergency WFH Check-in with Google Meet link without 119-day probation lock', async () => {
       const checkInRes = await recordCheckIn('EMP003', {
         date: '2026-12-22',
         checkInTime: '08:55',
@@ -244,24 +244,22 @@ describe('Meeting Requirements Suite: Check-in Privacy, Dual WFH, Hourly Persona
       expect(checkInRes.success).toBe(true);
       expect(checkInRes.record?.workLocation).toBe('wfh');
 
-      // Probation employee blocked on BOTH WFH leave request and WFH check-in
-      const probLeave = await createLeaveRequest(probationUser.id, {
+      // Automatic 119-day probation lock is removed (Admin manages per-employee exceptions)
+      const wfhLeave = await createLeaveRequest(probationUser.id, {
         leaveType: 'wfh',
         durationType: 'full',
         startDate: '2026-11-12',
         endDate: '2026-11-12',
         reason: 'ขอ WFH',
       });
-      expect(probLeave.success).toBe(false);
-      expect(probLeave.error).toContain('ทดลองงาน');
+      expect(wfhLeave.success).toBe(true);
 
-      const probCheckIn = await recordCheckIn(probationUser.id, {
+      const wfhCheckIn = await recordCheckIn(probationUser.id, {
         date: '2026-11-12',
         workLocation: 'wfh',
         meetLink: 'https://meet.google.com/abc-defg-hij',
       });
-      expect(probCheckIn.success).toBe(false);
-      expect(probCheckIn.error).toContain('ทดลองงาน');
+      expect(wfhCheckIn.success).toBe(true);
     });
   });
 
@@ -272,8 +270,9 @@ describe('Meeting Requirements Suite: Check-in Privacy, Dual WFH, Hourly Persona
         expect(calc.isValid).toBe(true);
         expect(calc.totalDays).toBe(h / 8);
       }
-      expect(formatDaysWithHours(0.125)).toBe('0.125 วัน (1 ชม.)');
-      expect(formatDaysWithHours(2.875)).toBe('2.875 วัน (2 วัน 7 ชม.)');
+      expect(formatDaysWithHours(0.5)).toBe('4 ชั่วโมง');
+      expect(formatDaysWithHours(0.125)).toBe('1 ชั่วโมง');
+      expect(formatDaysWithHours(2.875)).toBe('2 วัน 7 ชั่วโมง');
       expect(
         formatDurationLabel({
           durationType: 'hourly',
@@ -644,8 +643,8 @@ describe('Meeting Requirements Suite: Check-in Privacy, Dual WFH, Hourly Persona
         expect(sentEmails).toHaveLength(1);
         expect(sentEmails[0].to).toEqual([itEmployee.email.toLowerCase()]);
         expect(sentEmails[0].text).toContain('ได้รับการอนุมัติเรียบร้อยแล้ว');
-        expect(sentEmails[0].text).toContain('2.875 วัน (2 วัน 7 ชม.)');
-        expect(sentEmails[0].html).toContain('2.875 วัน (2 วัน 7 ชม.)');
+        expect(sentEmails[0].text).toContain('2 วัน 7 ชั่วโมง');
+        expect(sentEmails[0].html).toContain('2 วัน 7 ชั่วโมง');
         expect(sentEmails[0].html).toContain('https://hr.dbcgroup.asia/');
 
         // Leave Return Flow Emails + Chat 1 on final return approval
@@ -821,7 +820,7 @@ describe('Meeting Requirements Suite: Check-in Privacy, Dual WFH, Hourly Persona
       );
       expect(halfRet.success).toBe(true);
       expect(halfRet.leave?.totalDays).toBe(0.5);
-      expect(formatDurationLabel(halfRet.leave!)).toBe('ครึ่งวัน (0.5 วัน)');
+      expect(formatDurationLabel(halfRet.leave!)).toBe('4 ชั่วโมง');
 
       // Now booking 0.5 day (half_afternoon) on 2026-12-22 is allowed, while 5 hrs (0.625) is blocked!
       expect(

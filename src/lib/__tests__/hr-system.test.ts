@@ -691,42 +691,38 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
           .allowed
       ).toBe(true);
 
-      // Service-level check: EMP007 requesting Vacation on 2026-11-12 must fail due to probation
+      // Service-level check: automatic 119-day probation block is disabled (Admin manages exceptions per employee)
       const vacAttempt = await createLeaveRequest('EMP007', {
         leaveType: 'vacation',
         durationType: 'full',
         startDate: '2026-11-12',
         endDate: '2026-11-12',
-        reason: 'ขอลาพักร้อนช่วงทดลองงาน',
+        reason: 'ขอลาพักร้อน',
       });
-      expect(vacAttempt.success).toBe(false);
-      expect(vacAttempt.error).toContain('ทดลองงาน');
+      expect(vacAttempt.success).toBe(true);
 
-      // WFH leave request is blocked during probation (< 119 days), and also blocked on WFH check-in
       const wfhLeaveAttempt = await createLeaveRequest('EMP007', {
         leaveType: 'wfh',
         durationType: 'full',
-        startDate: '2026-11-12',
-        endDate: '2026-11-12',
-        reason: 'ขอ WFH ช่วงทดลองงาน',
+        startDate: '2026-11-13',
+        endDate: '2026-11-13',
+        reason: 'ขอ WFH',
       });
-      expect(wfhLeaveAttempt.success).toBe(false);
-      expect(wfhLeaveAttempt.error).toContain('ทดลองงาน');
+      expect(wfhLeaveAttempt.success).toBe(true);
 
-      const wfhCheckInProbAttempt = await recordCheckIn('EMP007', {
+      const wfhCheckInAttempt = await recordCheckIn('EMP007', {
         workLocation: 'wfh',
         meetLink: 'https://meet.google.com/abc-defg-hij',
         date: '2026-11-12',
       });
-      expect(wfhCheckInProbAttempt.success).toBe(false);
-      expect(wfhCheckInProbAttempt.error).toContain('ทดลองงาน');
+      expect(wfhCheckInAttempt.success).toBe(true);
 
-      // EMP007 requesting Offsite (ไปหาลูกค้า) with locationDetail on 2026-11-12 must SUCCEED
+      // EMP007 requesting Offsite (ไปหาลูกค้า) with locationDetail on 2026-11-16 must SUCCEED
       const offsiteSuccess = await createLeaveRequest('EMP007', {
         leaveType: 'offsite',
         durationType: 'full',
-        startDate: '2026-11-12',
-        endDate: '2026-11-12',
+        startDate: '2026-11-16',
+        endDate: '2026-11-16',
         locationDetail: 'ออกบูธงาน Tech Expo ที่ไบเทคบางนา',
         reason: 'ไปช่วยทีม Sales ออกบูธ',
       });
@@ -767,8 +763,8 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
       const missingLoc = await createLeaveRequest('EMP003', {
         leaveType: 'offsite',
         durationType: 'full',
-        startDate: '2026-12-11',
-        endDate: '2026-12-11',
+        startDate: '2026-07-15',
+        endDate: '2026-07-15',
         reason: 'ไปประชุมกับลูกค้า',
       });
       expect(missingLoc.success).toBe(false);
@@ -777,8 +773,8 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
       const withLoc = await createLeaveRequest('EMP003', {
         leaveType: 'offsite',
         durationType: 'full',
-        startDate: '2026-12-11',
-        endDate: '2026-12-11',
+        startDate: '2026-07-15',
+        endDate: '2026-07-15',
         locationDetail: 'บริษัท ABC จำกัด (อาคารสาทรสแควร์)',
         reason: 'ไปประชุมเก็บ Requirement ลูกค้า',
       });
@@ -790,16 +786,16 @@ describe('HR Leave, WFH/Offsite & PDPA Attendance System Tests', () => {
   });
 
   describe('5. PDPA Check-in / Check-out & Office Dashboard', () => {
-    it('records Check-in and Check-out without GPS/Photo, blocks WFH during probation, and exports Attendance CSV', async () => {
-      // Probation employee EMP007 tries to check-in as WFH on 2026-11-11 -> blocked
-      const probWfhCheckIn = await recordCheckIn('EMP007', {
+    it('records Check-in and Check-out without GPS/Photo, requires Meet link for WFH, and exports Attendance CSV', async () => {
+      // WFH check-in without Google Meet link -> blocked
+      const wfhNoMeet = await recordCheckIn('EMP007', {
         workLocation: 'wfh',
         note: 'ขอ WFH',
         date: '2026-11-11',
         checkInTime: '08:50',
       });
-      expect(probWfhCheckIn.success).toBe(false);
-      expect(probWfhCheckIn.error).toContain('ทดลองงาน');
+      expect(wfhNoMeet.success).toBe(false);
+      expect(wfhNoMeet.error).toContain('Google Meet');
 
       // EMP007 checks in at Office -> succeeds
       const officeCheckIn = await recordCheckIn('EMP007', {

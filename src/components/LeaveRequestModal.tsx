@@ -97,22 +97,8 @@ export default function LeaveRequestModal({
       setStartDate(baseDate);
       setEndDate(baseDate);
       setError(null);
-      if (
-        currentUser &&
-        currentUser.role !== 'c_level' &&
-        currentUser.role !== 'admin'
-      ) {
-        const prob = checkProbationLeaveEligibility(
-          currentUser.startDate,
-          'vacation',
-          baseDate
-        );
-        if (!prob.allowed) {
-          setLeaveType('sick');
-        }
-      }
     }
-  }, [isOpen, initialDate, todayStr, currentUser]);
+  }, [isOpen, initialDate, todayStr]);
 
   useEffect(() => {
     if (!isOpen || isPolicyModalOpen) return;
@@ -160,21 +146,6 @@ export default function LeaveRequestModal({
     }
     return myQuota;
   }, [startDate, currentUser, leaves, holidays, myQuota]);
-
-  const probationCheck = useMemo(() => {
-    const check = checkProbationLeaveEligibility(
-      currentUser?.startDate,
-      leaveType,
-      startDate
-    );
-    if (currentUser?.role === 'c_level' || currentUser?.role === 'admin') {
-      return {
-        allowed: true,
-        probation: { ...check.probation, passed: true, daysRemaining: 0 },
-      };
-    }
-    return check;
-  }, [currentUser?.role, currentUser?.startDate, leaveType, startDate]);
 
   const selectedQuota = effectiveQuota.quotas[leaveType];
   const isOverQuota =
@@ -269,11 +240,6 @@ export default function LeaveRequestModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-
-    if (!probationCheck.allowed) {
-      setError(probationCheck.error || 'อยู่ในช่วงทดลองงาน ยังไม่สามารถลาประเภทนี้ได้');
-      return;
-    }
 
     if (!calcResult.isValid || calcResult.totalDays <= 0) {
       setError(calcResult.error || 'จำนวนวันลาไม่ถูกต้อง');
@@ -395,18 +361,6 @@ export default function LeaveRequestModal({
             </div>
           )}
 
-          {/* แจ้งเตือนกรณีพนักงานยังอยู่ในช่วงทดลองงาน (< 119 วัน) */}
-          {!probationCheck.probation.passed && (
-            <div className="rounded-xl bg-amber-50/80 border border-amber-200/75 px-3.5 py-2.5 text-xs sm:text-sm text-amber-900 flex items-center gap-2">
-              <Lock className="h-4 w-4 text-amber-600 shrink-0" />
-              <span className="font-medium">
-                ทดลองงาน 119 วัน (ผ่านโปร{' '}
-                {formatThaiDate(probationCheck.probation.passDate, true)}) —
-                ล็อก ลาพักร้อน และ WFH
-              </span>
-            </div>
-          )}
-
           {/* 1. เลือกประเภทการลา */}
           <div>
             <label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-2">
@@ -417,15 +371,6 @@ export default function LeaveRequestModal({
                 const meta = LEAVE_TYPE_META[type];
                 const q = effectiveQuota.quotas[type];
                 const isSelected = leaveType === type;
-                const isExec =
-                  currentUser?.role === 'c_level' ||
-                  currentUser?.role === 'admin';
-                const typeProbation = checkProbationLeaveEligibility(
-                  currentUser?.startDate,
-                  type,
-                  startDate
-                );
-                const isLockedByProbation = !isExec && !typeProbation.allowed;
 
                 return (
                   <button
@@ -435,9 +380,7 @@ export default function LeaveRequestModal({
                     className={`rounded-xl border p-3 sm:p-3.5 text-left transition cursor-pointer flex flex-col justify-between min-h-[82px] ${
                       isSelected
                         ? 'border-[#0066FF] bg-blue-50/50 ring-2 ring-blue-500/15'
-                        : isLockedByProbation
-                          ? 'border-slate-200/70 bg-slate-50/80 opacity-60'
-                          : 'border-slate-200/90 bg-white hover:border-slate-300 hover:bg-slate-50/60'
+                        : 'border-slate-200/90 bg-white hover:border-slate-300 hover:bg-slate-50/60'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -450,13 +393,9 @@ export default function LeaveRequestModal({
                       />
                     </div>
                     <div className="mt-2 text-xs text-slate-500 tabular-nums">
-                      {isLockedByProbation ? (
-                        <span className="text-rose-600 font-semibold flex items-center gap-1">
-                          <Lock className="h-3 w-3" /> รอผ่านโปร
-                        </span>
-                      ) : q.isUnlimited ? (
+                      {q.isUnlimited ? (
                         <span className="text-blue-700 font-semibold">
-                          ไม่จำกัด (ใช้ {q.usedDays}ว.)
+                          ไม่จำกัด (ใช้ {formatDaysWithHours(q.usedDays)})
                         </span>
                       ) : q.availableAfterPending <= 0 ? (
                         <div className="flex items-baseline gap-1 text-rose-600">
@@ -468,7 +407,7 @@ export default function LeaveRequestModal({
                         <div className="flex items-baseline gap-1">
                           <span className="text-slate-400">เหลือ</span>
                           <strong className="text-[#0066FF] font-bold text-sm">
-                            {q.availableAfterPending}
+                            {formatDaysWithHours(q.availableAfterPending)}
                           </strong>
                           <span className="text-slate-400">/ {q.totalQuota}ว.</span>
                         </div>
@@ -476,7 +415,7 @@ export default function LeaveRequestModal({
                     </div>
                     {q.pendingDays > 0 && (
                       <div className="text-[11px] font-semibold text-amber-800 mt-1.5 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded-md inline-block self-start tabular-nums">
-                        รอ {q.pendingDays} วัน
+                        รอ {formatDaysWithHours(q.pendingDays)}
                       </div>
                     )}
                   </button>
@@ -528,7 +467,7 @@ export default function LeaveRequestModal({
               <ul className="space-y-1 text-slate-600 list-disc list-inside text-xs">
                 <li>รองรับ 2 รูปแบบ: <strong className="font-semibold text-slate-800">ยื่นใบขออนุญาต WFH พร้อมหลักฐาน/เหตุผล</strong> (ผ่านสายอนุมัติ) หรือ <strong className="font-semibold text-slate-800">กด Check-in WFH ทันที</strong> กรณีเหตุฉุกเฉินกระทันหัน (เช่น รถเสีย)</li>
                 <li>เปิดหน้าจอ <strong className="font-semibold text-slate-800">Google Meet</strong> ระหว่างเวลาการทำงานและติดต่อสื่อสารได้ตลอดเวลา</li>
-                <li>ไม่หักโควต้าวันลาประจำปี (ใช้ได้สำหรับพนักงานที่ผ่านทดลองงาน 119 วันแล้ว)</li>
+                <li>ไม่หักโควต้าวันลาประจำปี (อนุมัติตามสายบังคับบัญชา)</li>
               </ul>
             )}
           </div>
@@ -702,7 +641,7 @@ export default function LeaveRequestModal({
           {/* กล่องสรุปผลการคำนวณวันลาอัตโนมัติ */}
           <div
             className={`rounded-2xl border p-4 sm:p-5 text-sm space-y-3.5 ${
-              !calcResult.isValid || isOverQuota || !probationCheck.allowed
+              !calcResult.isValid || isOverQuota
                 ? 'border-rose-200 bg-rose-50/60 text-rose-950'
                 : 'border-blue-200/75 bg-blue-50/40 text-slate-800'
             }`}
@@ -716,8 +655,8 @@ export default function LeaveRequestModal({
                 <div className="mt-1 flex items-baseline gap-2 flex-wrap">
                   <span className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
                     {durationType === 'hourly' && calcResult.isValid
-                      ? `สุทธิ ${leaveHours} ชั่วโมง (${calcResult.totalDays} วัน)`
-                      : `สุทธิ ${calcResult.isValid ? calcResult.totalDays : 0} วันทำการ`}
+                      ? `สุทธิ ${leaveHours} ชั่วโมง`
+                      : `สุทธิ ${calcResult.isValid ? formatDaysWithHours(calcResult.totalDays) : '0 วัน'}`}
                   </span>
                   {durationType !== 'full' && (
                     <span className="rounded-md bg-blue-100/80 text-blue-800 font-semibold px-2 py-0.5 text-[11px]">
@@ -729,7 +668,7 @@ export default function LeaveRequestModal({
                 </div>
               </div>
 
-              {calcResult.isValid && !isOverQuota && probationCheck.allowed ? (
+              {calcResult.isValid && !isOverQuota ? (
                 <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white self-start sm:self-auto flex items-center gap-1.5">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   พร้อมยื่นคำขอ
@@ -737,20 +676,12 @@ export default function LeaveRequestModal({
               ) : (
                 <span className="rounded-full bg-rose-600 px-3 py-1 text-xs font-semibold text-white self-start sm:self-auto flex items-center gap-1.5">
                   <AlertCircle className="h-3.5 w-3.5" />
-                  {!probationCheck.allowed
-                    ? 'ติดเงื่อนไขทดลองงาน'
-                    : isOverQuota
-                      ? 'โควต้าไม่พอ'
-                      : 'ตรวจสอบข้อมูล'}
+                  {isOverQuota ? 'โควต้าไม่พอ' : 'ตรวจสอบข้อมูล'}
                 </span>
               )}
             </div>
 
-            {!probationCheck.allowed ? (
-              <p className="text-rose-700 font-semibold text-xs sm:text-sm leading-relaxed">
-                {probationCheck.error || 'อยู่ในช่วงทดลองงานยังไม่ครบ 119 วัน ยังไม่สามารถยื่นคำขอประเภทนี้ได้'}
-              </p>
-            ) : !calcResult.isValid ? (
+            {!calcResult.isValid ? (
               <p className="text-rose-700 font-semibold text-xs sm:text-sm">{calcResult.error}</p>
             ) : (
               <div className="space-y-2.5 text-xs text-slate-600">
@@ -923,12 +854,7 @@ export default function LeaveRequestModal({
           </button>
           <button
             type="submit"
-            disabled={
-              submitting ||
-              !calcResult.isValid ||
-              isOverQuota ||
-              !probationCheck.allowed
-            }
+            disabled={submitting || !calcResult.isValid || isOverQuota}
             className="flex-[2] sm:flex-none rounded-xl bg-[#0066FF] hover:bg-[#0052CC] px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-blue-600/20 disabled:opacity-50 transition flex items-center justify-center gap-2 cursor-pointer min-h-[44px] active:scale-[0.98]"
           >
             <CheckCircle2 className="h-4.5 w-4.5 shrink-0" />
@@ -936,8 +862,8 @@ export default function LeaveRequestModal({
               {submitting
                 ? 'กำลังส่งคำขอ...'
                 : durationType === 'hourly'
-                  ? `ส่งคำขอใบลา (${leaveHours} ชม.)`
-                  : `ส่งคำขอใบลา (${calcResult.totalDays} วัน)`}
+                  ? `ส่งคำขอใบลา (${leaveHours} ชั่วโมง)`
+                  : `ส่งคำขอใบลา (${formatDaysWithHours(calcResult.totalDays)})`}
             </span>
           </button>
         </div>

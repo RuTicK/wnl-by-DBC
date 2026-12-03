@@ -356,6 +356,7 @@ export default function HomePage() {
     checkInTime?: string;
     workLocation: WorkLocationType;
     locationName?: string;
+    companions?: string[];
     meetLink?: string;
     note?: string;
   }): Promise<{ success: boolean; error?: string }> => {
@@ -371,6 +372,7 @@ export default function HomePage() {
           checkInTime: payload.checkInTime || bkk.timeStr,
           workLocation: payload.workLocation,
           locationName: payload.locationName,
+          companions: payload.companions,
           meetLink: payload.meetLink,
           note: payload.note,
         }),
@@ -769,8 +771,6 @@ export default function HomePage() {
               {(['sick', 'personal', 'vacation'] as LeaveType[]).map((type) => {
                 const meta = LEAVE_TYPE_META[type];
                 const q = systemData.myQuota.quotas[type];
-                const lockedByProbation =
-                  !probation.passed && PROBATION_RESTRICTED_TYPES.includes(type);
                 const usedPercent = Math.min(
                   100,
                   Math.round(
@@ -802,11 +802,6 @@ export default function HomePage() {
                         <span className="font-medium text-slate-700 truncate">
                           {meta.shortLabel}
                         </span>
-                        {lockedByProbation && (
-                          <span className="rounded-md bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 shrink-0">
-                            รอโปร
-                          </span>
-                        )}
                       </div>
                       <div className="flex items-baseline gap-0.5 shrink-0 tabular-nums">
                         <span className="font-bold text-slate-900 text-xs">
@@ -872,17 +867,6 @@ export default function HomePage() {
               }`}
             >
               {ROLE_META[currentUser.role].label}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-semibold ${
-                probation.passed
-                  ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700'
-                  : 'bg-amber-50 border-amber-200/80 text-amber-800'
-              }`}
-            >
-              {probation.passed
-                ? 'ผ่านโปร'
-                : `ทดลองงาน (${probation.daysWorked}/119ว.)`}
             </span>
           </div>
 
@@ -1231,8 +1215,6 @@ export default function HomePage() {
                   {(['sick', 'personal', 'vacation'] as LeaveType[]).map((type) => {
                     const meta = LEAVE_TYPE_META[type];
                     const q = systemData.myQuota.quotas[type];
-                    const lockedByProbation =
-                      !probation.passed && PROBATION_RESTRICTED_TYPES.includes(type);
                     const usedPercent = Math.min(
                       100,
                       Math.round(
@@ -1267,11 +1249,6 @@ export default function HomePage() {
                             <span className="text-xs font-semibold text-slate-800 truncate">
                               {meta.label}
                             </span>
-                            {lockedByProbation && (
-                              <span className="rounded bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 shrink-0">
-                                รอผ่านโปร (119 วัน)
-                              </span>
-                            )}
                           </div>
                           <div className="text-xs font-semibold text-slate-700 shrink-0 ml-2 tabular-nums">
                             เหลือ <span className="text-[#0066FF] font-bold">{q.remainingDays}</span> / {q.totalQuota} วัน
@@ -1387,6 +1364,7 @@ export default function HomePage() {
         {activeTab === 'APPROVALS' && (
           <ApprovalAndHistoryView
             currentUser={currentUser}
+            users={systemData.users}
             leaves={systemData.leaves}
             holidays={systemData.holidays}
             onProcessLeaveAction={handleProcessLeaveAction}

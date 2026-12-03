@@ -27,6 +27,7 @@ import {
   formatThaiDate,
   getEffectiveWorkingDatesForLeave,
   getManagedDepartmentsForUser,
+  getPendingApproverNames,
   hasPendingReturnRequest,
   LEAVE_TYPE_META,
   RETURN_STATUS_META,
@@ -38,6 +39,7 @@ import { Holiday, LeaveRequest, SafeUser } from '@/lib/types';
 
 interface ApprovalAndHistoryViewProps {
   currentUser: SafeUser;
+  users?: SafeUser[];
   leaves: LeaveRequest[];
   holidays?: Holiday[];
   onProcessLeaveAction: (
@@ -63,6 +65,7 @@ interface ApprovalAndHistoryViewProps {
 
 export default function ApprovalAndHistoryView({
   currentUser,
+  users = [],
   leaves,
   holidays = [],
   onProcessLeaveAction,
@@ -570,6 +573,19 @@ export default function ApprovalAndHistoryView({
                     >
                       {statusMeta.label}
                     </span>
+                    {(lv.status === 'pending_manager' ||
+                      lv.status === 'pending_c_level' ||
+                      lv.status === 'pending_hr') &&
+                      (() => {
+                        const waitingNames = getPendingApproverNames(lv, users);
+                        if (waitingNames.length === 0) return null;
+                        return (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-200/80 px-2.5 py-0.5 text-[11px] font-medium text-slate-700">
+                            <UserCheck className="h-3 w-3 text-[#0066FF] shrink-0" />
+                            รอจาก: {waitingNames.join(', ')}
+                          </span>
+                        );
+                      })()}
                     {lv.cLevelNotifiedAt && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200/70 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
                         <BellRing className="h-3 w-3 text-amber-600" />
@@ -762,10 +778,23 @@ export default function ApprovalAndHistoryView({
                                 ผู้ยื่นคำขอได้ยกเลิกใบลาแล้ว
                               </div>
                             ) : (
-                              <div className="text-xs text-amber-900/85">
-                                {isCLevelStep1Workflow
-                                  ? 'รอ C-Level อนุมัติ'
-                                  : `รอหัวหน้าฝ่าย ${lv.department} อนุมัติ`}
+                              <div className="text-xs text-amber-900/85 space-y-1">
+                                <div>
+                                  {isCLevelStep1Workflow
+                                    ? 'รอ C-Level อนุมัติ'
+                                    : `รอหัวหน้าฝ่าย ${lv.department} อนุมัติ`}
+                                </div>
+                                {(() => {
+                                  const step1Names = getPendingApproverNames(lv, users, {
+                                    forStep: 'step1',
+                                  });
+                                  if (step1Names.length === 0) return null;
+                                  return (
+                                    <div className="font-semibold text-amber-950">
+                                      รอการอนุมัติจาก: {step1Names.join(', ')}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             )}
                           </div>
@@ -848,21 +877,35 @@ export default function ApprovalAndHistoryView({
                               </div>
                             ) : (
                               <div
-                                className={`text-xs ${
+                                className={`text-xs space-y-1 ${
                                   isStep2Rejected ? 'text-rose-700' : 'text-slate-500'
                                 }`}
                               >
-                                {isStep2Pending
-                                  ? lv.requesterRole === 'hr'
-                                    ? 'รอ HR สำรองอนุมัติ'
-                                    : 'รอ HR อนุมัติ'
-                                  : isStep2Cancelled
-                                    ? 'คำขอถูกยกเลิกแล้ว'
-                                    : isStep2Rejected
-                                      ? 'คำขอไม่ได้รับการอนุมัติในขั้นที่ 2'
-                                      : isStep2StoppedAtStep1
-                                        ? 'คำขอสิ้นสุดที่ขั้นที่ 1 (ไม่ถึงขั้นตอน HR)'
-                                        : 'รอขั้น 1'}
+                                <div>
+                                  {isStep2Pending
+                                    ? lv.requesterRole === 'hr'
+                                      ? 'รอ HR สำรองอนุมัติ'
+                                      : 'รอ HR อนุมัติ'
+                                    : isStep2Cancelled
+                                      ? 'คำขอถูกยกเลิกแล้ว'
+                                      : isStep2Rejected
+                                        ? 'คำขอไม่ได้รับการอนุมัติในขั้นที่ 2'
+                                        : isStep2StoppedAtStep1
+                                          ? 'คำขอสิ้นสุดที่ขั้นที่ 1 (ไม่ถึงขั้นตอน HR)'
+                                          : 'รอขั้น 1'}
+                                </div>
+                                {isStep2Pending &&
+                                  (() => {
+                                    const step2Names = getPendingApproverNames(lv, users, {
+                                      forStep: 'step2',
+                                    });
+                                    if (step2Names.length === 0) return null;
+                                    return (
+                                      <div className="font-semibold text-blue-900">
+                                        รอการอนุมัติจาก: {step2Names.join(', ')}
+                                      </div>
+                                    );
+                                  })()}
                               </div>
                             )}
                           </div>
@@ -926,6 +969,18 @@ export default function ApprovalAndHistoryView({
                         </span>{' '}
                         {lv.returnRequest.reason}
                       </div>
+                      {hasPendingReturnRequest(lv) &&
+                        (() => {
+                          const returnApproverNames = getPendingApproverNames(lv, users, {
+                            forReturn: true,
+                          });
+                          if (returnApproverNames.length === 0) return null;
+                          return (
+                            <div className="font-semibold text-indigo-800">
+                              รอการอนุมัติคืนวันลาจาก: {returnApproverNames.join(', ')}
+                            </div>
+                          );
+                        })()}
                       {(lv.returnRequest.managerApproval ||
                         lv.returnRequest.cLevelApproval) && (
                         <div className="text-emerald-700">
