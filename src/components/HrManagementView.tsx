@@ -22,7 +22,6 @@ import {
   getCompanyAliasEmail,
   getManagedDepartmentsForUser,
   getNextEmployeeId,
-  getProbationInfo,
   getUserEmails,
   isGeneralExecutiveDepartment,
   isSuperAdminEmail,
@@ -853,7 +852,6 @@ export default function HrManagementView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredUsers.map((u) => {
-                  const prob = getProbationInfo(u.startDate);
                   return (
                     <tr key={u.id} className="hover:bg-slate-50/70 transition">
                       <td className="py-3.5 px-5">

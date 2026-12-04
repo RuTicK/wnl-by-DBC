@@ -29,13 +29,11 @@ import UserAvatar from '@/components/UserAvatar';
 import {
   ENABLE_WFA,
   LEAVE_TYPE_META,
-  PROBATION_RESTRICTED_TYPES,
   ROLE_META,
   WORK_LOCATION_META,
   checkApprovalPermission,
   checkReturnApprovalPermission,
   getBangkokNow,
-  getProbationInfo,
 } from '@/lib/leave-utils';
 import { DashboardPayload } from '@/lib/hr-service';
 import {
@@ -685,12 +683,6 @@ export default function HomePage() {
   if (!currentUser || !systemData) {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
-
-  const rawProbation = getProbationInfo(currentUser.startDate);
-  const probation =
-    currentUser.role === 'c_level' || currentUser.role === 'admin'
-      ? { ...rawProbation, passed: true, daysRemaining: 0 }
-      : rawProbation;
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] flex flex-col md:flex-row">

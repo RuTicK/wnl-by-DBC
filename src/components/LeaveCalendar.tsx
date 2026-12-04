@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  canActorManageDepartment,
   DURATION_TYPE_META,
   formatDaysWithHours,
   formatDurationLabel,
@@ -105,6 +106,10 @@ export default function LeaveCalendar({
     canFilterAllDepartments ||
     (currentUser.role === 'manager' && managedDepartments.length > 1);
 
+  useEffect(() => {
+    setDeptFilter('ALL');
+  }, [currentUser.id, showDeptFilter]);
+
   const departments = useMemo(() => {
     if (!canFilterAllDepartments && currentUser.role === 'manager') {
       return managedDepartments;
@@ -140,18 +145,41 @@ export default function LeaveCalendar({
   }, [holidays]);
 
   const filteredLeaves = useMemo(() => {
+    const viewerDept = (currentUser.department || '').trim().toLowerCase();
     return leaves.filter((l) => {
       if (!REQUESTABLE_LEAVE_TYPES.includes(l.leaveType)) return false;
       if (l.status === 'rejected' || l.status === 'cancelled') return false;
+
+      // บังคับขอบเขตการมองเห็นเฉพาะฝ่ายสำหรับพนักงานทั่วไปและหัวหน้าฝ่าย (defense-in-depth)
+      if (currentUser.role === 'employee') {
+        if (l.userId !== currentUser.id) {
+          const leaveDept = (l.department || '').trim().toLowerCase();
+          if (!viewerDept || !leaveDept || viewerDept !== leaveDept) {
+            return false;
+          }
+        }
+      } else if (currentUser.role === 'manager') {
+        if (
+          l.userId !== currentUser.id &&
+          !canActorManageDepartment(currentUser, l.department)
+        ) {
+          return false;
+        }
+      }
+
       if (statusFilter === 'APPROVED_ONLY' && l.status !== 'approved') {
         return false;
       }
-      if (deptFilter !== 'ALL' && (l.department || '').trim() !== deptFilter) {
+      if (
+        showDeptFilter &&
+        deptFilter !== 'ALL' &&
+        (l.department || '').trim().toLowerCase() !== deptFilter.trim().toLowerCase()
+      ) {
         return false;
       }
       return true;
     });
-  }, [leaves, deptFilter, statusFilter]);
+  }, [leaves, currentUser, showDeptFilter, deptFilter, statusFilter]);
 
   // สร้างตารางวันในเดือนที่เลือก
   const calendarCells = useMemo(() => {
@@ -330,7 +358,7 @@ export default function LeaveCalendar({
             {/* Row 2: Compact Filter Controls (+ Mobile Action Buttons) */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="grid grid-cols-1 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-                {showDeptFilter && (
+                {showDeptFilter ? (
                   <div className="relative flex items-center bg-slate-50/70 border border-slate-200/80 rounded-xl min-h-[38px] sm:min-h-[36px] hover:border-slate-300 focus-within:border-[#0066FF] focus-within:bg-white transition">
                     <Building2 className="h-3.5 w-3.5 text-slate-400 pointer-events-none absolute left-2.5" />
                     <select
@@ -350,6 +378,16 @@ export default function LeaveCalendar({
                     </select>
                     <ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none absolute right-2" />
                   </div>
+                ) : (
+                  currentUser.department && (
+                    <div
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-50/90 border border-slate-200/80 px-3 py-1.5 min-h-[38px] sm:min-h-[36px] text-xs font-semibold text-slate-600"
+                      title="แสดงเฉพาะรายชื่อผู้ลาในฝ่ายของคุณเพื่อความเป็นส่วนตัว"
+                    >
+                      <Building2 className="h-3.5 w-3.5 text-[#0066FF] shrink-0" />
+                      <span>เฉพาะฝ่าย {currentUser.department}</span>
+                    </div>
+                  )
                 )}
 
                 <div className="relative flex items-center bg-slate-50/70 border border-slate-200/80 rounded-xl min-h-[38px] sm:min-h-[36px] hover:border-slate-300 focus-within:border-[#0066FF] focus-within:bg-white transition">
@@ -530,7 +568,7 @@ export default function LeaveCalendar({
                             <span className="shrink-0 text-[10px] opacity-80 hidden md:inline">
                               {lv.durationType === 'full'
                                 ? lv.totalDays > 0 && lv.totalDays < 1
-                                  ? `${lv.totalDays} วัน`
+                                  ? formatDaysWithHours(lv.totalDays)
                                   : typeMeta.shortLabel
                                 : lv.durationType === 'hourly'
                                   ? `${lv.leaveHours || Math.max(1, Math.round(lv.totalDays * 8))} ชม.`
@@ -645,16 +683,28 @@ export default function LeaveCalendar({
 
           {/* Leaves on Selected Date */}
           <div className="space-y-3">
-            <div className="text-xs font-semibold text-slate-500 flex items-center justify-between">
-              <span>รายการลางาน</span>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+            <div className="text-xs font-semibold text-slate-500 flex items-center justify-between gap-2">
+              <span className="truncate">
+                {!canFilterAllDepartments
+                  ? showDeptFilter
+                    ? 'รายการลางานในฝ่ายที่ดูแล'
+                    : currentUser.department
+                      ? `รายการลางานในฝ่าย ${currentUser.department}`
+                      : 'รายการลางานในฝ่ายของคุณ'
+                  : 'รายการลางาน'}
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums shrink-0">
                 {selectedDayInfo.dayLeaves.length} รายการ
               </span>
             </div>
 
             {selectedDayInfo.dayLeaves.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/40 py-10 px-4 text-center text-xs sm:text-sm text-slate-400">
-                ไม่มีรายการวันลาในวันนี้
+                {!canFilterAllDepartments
+                  ? showDeptFilter
+                    ? 'ไม่มีรายการวันลาในฝ่ายที่ดูแลวันนี้'
+                    : 'ไม่มีรายการวันลาในฝ่ายของคุณวันนี้'
+                  : 'ไม่มีรายการวันลาในวันนี้'}
               </div>
             ) : (
               <div className="space-y-2.5 max-h-[460px] overflow-y-auto momentum-scroll pr-0.5">
@@ -663,6 +713,10 @@ export default function LeaveCalendar({
                     LEAVE_TYPE_META[lv.leaveType] || LEAVE_TYPE_META.vacation;
                   const statusMeta =
                     STATUS_META[lv.status] || STATUS_META.pending_manager;
+                  const isRedacted = Boolean(
+                    lv.isRedacted ||
+                      (currentUser.role === 'employee' && lv.userId !== currentUser.id)
+                  );
                   return (
                     <div
                       key={lv.id}
@@ -697,12 +751,12 @@ export default function LeaveCalendar({
                       </div>
 
                       <div className="text-xs text-slate-600 bg-white rounded-lg p-2.5 border border-slate-100 space-y-1.5">
-                        {lv.locationDetail && (
+                        {!isRedacted && lv.locationDetail && (
                           <div className="font-semibold text-teal-700">
                             สถานที่/ลูกค้า: {lv.locationDetail}
                           </div>
                         )}
-                        {lv.isRedacted ? (
+                        {isRedacted ? (
                           <span className="inline-flex items-center gap-1.5 text-slate-400 italic">
                             <EyeOff className="h-3.5 w-3.5" />
                             <span>
@@ -718,7 +772,7 @@ export default function LeaveCalendar({
                           </div>
                         )}
 
-                        {!lv.isRedacted && lv.attachmentUrl && (
+                        {!isRedacted && lv.attachmentUrl && (
                           <div className="mt-2 pt-2 border-t border-slate-100">
                             {lv.attachmentUrl.startsWith('data:image/') ? (
                               <button

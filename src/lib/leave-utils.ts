@@ -1780,6 +1780,13 @@ export function filterLeavesForViewer(
         reason: 'เหตุผลส่วนตัว (ซ่อนข้อมูล)',
         attachmentUrl: undefined,
         attachmentName: undefined,
+        locationDetail: undefined,
+        returnRequest: l.returnRequest
+          ? {
+              ...l.returnRequest,
+              reason: 'เหตุผลส่วนตัว (ซ่อนข้อมูล)',
+            }
+          : undefined,
         isRedacted: true,
       };
     });

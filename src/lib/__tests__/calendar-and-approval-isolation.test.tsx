@@ -10,7 +10,9 @@ import HrManagementView, { DepartmentDropdown } from '@/components/HrManagementV
 import LeaveCalendar from '@/components/LeaveCalendar';
 import { COMPANY_DEPARTMENTS, LeaveRequest, SafeUser } from '@/lib/types';
 import {
+  filterLeavesForViewer,
   formatThaiDate,
+  getBangkokNow,
   LEAVE_TYPE_META,
   STANDARD_LEAVE_QUOTAS,
   WORK_LOCATION_META,
@@ -680,5 +682,176 @@ describe('LeaveCalendar & Departmental Approval Isolation UI Tests', () => {
     const hrMgmtContent = fs.readFileSync(hrMgmtPath, 'utf-8');
     expect(hrMgmtContent).toContain('empSecondaryEmail');
     expect(hrMgmtContent).toContain('secondaryEmail: cleanSecondaryEmail');
+  });
+
+  it('strictly restricts LeaveCalendar to own department for employee and single-dept manager (defense-in-depth + PDPA redaction)', () => {
+    const today = getBangkokNow();
+    // Pick a deterministic weekday in the current month so calendar cells always render badges
+    const [yearNum, monthNum] = today.dateStr.split('-').map(Number);
+    let weekdayStr = today.dateStr;
+    for (let d = 1; d <= 10; d++) {
+      const candidate = new Date(Date.UTC(yearNum, monthNum - 1, d));
+      const dow = candidate.getUTCDay();
+      if (dow !== 0 && dow !== 6) {
+        weekdayStr = `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        break;
+      }
+    }
+
+    const itEmp: SafeUser = {
+      id: 'EMP-IT-1',
+      name: 'นัท ไอที',
+      englishName: 'Nat IT',
+      email: 'nat.it@dbcgroup.asia',
+      role: 'employee',
+      department: 'IT',
+      position: 'Software Engineer',
+      startDate: '2024-01-01',
+      quotas: STANDARD_LEAVE_QUOTAS,
+    };
+
+    const itHead: SafeUser = {
+      id: 'EMP-IT-MGR',
+      name: 'บอส ไอที',
+      englishName: 'Boss IT',
+      email: 'boss.it@dbcgroup.asia',
+      role: 'manager',
+      department: 'IT',
+      position: 'IT Manager',
+      startDate: '2022-01-01',
+      quotas: STANDARD_LEAVE_QUOTAS,
+    };
+
+    const multiDeptHead: SafeUser = {
+      ...itHead,
+      id: 'EMP-IT-MULTI',
+      managedDepartments: ['Consult'],
+    };
+
+    const itTeammateLeave: LeaveRequest = {
+      id: 'LV-CAL-IT-1',
+      userId: 'EMP-IT-2',
+      userName: 'ปาล์ม ไอที',
+      requesterRole: 'employee',
+      department: 'IT',
+      leaveType: 'sick',
+      durationType: 'full',
+      startDate: weekdayStr,
+      endDate: weekdayStr,
+      totalDays: 1,
+      reason: 'ผ่าตัดฟันคุดส่วนตัว',
+      locationDetail: 'โรงพยาบาลเอกชนลับ',
+      attachmentUrl: 'https://example.com/secret-med.pdf',
+      attachmentName: 'secret-med.pdf',
+      status: 'approved',
+      createdAt: `${weekdayStr}T08:00:00.000Z`,
+    };
+
+    const consultLeave: LeaveRequest = {
+      id: 'LV-CAL-CON-1',
+      userId: 'EMP-CON-1',
+      userName: 'แอน คอนซัลต์',
+      requesterRole: 'employee',
+      department: 'Consult',
+      leaveType: 'vacation',
+      durationType: 'full',
+      startDate: weekdayStr,
+      endDate: weekdayStr,
+      totalDays: 1,
+      reason: 'เที่ยวต่างประเทศ',
+      status: 'approved',
+      createdAt: `${weekdayStr}T08:00:00.000Z`,
+    };
+
+    const aeLeave: LeaveRequest = {
+      id: 'LV-CAL-AE-1',
+      userId: 'EMP-AE-1',
+      userName: 'มายด์ เออี',
+      requesterRole: 'employee',
+      department: 'AE',
+      leaveType: 'personal',
+      durationType: 'full',
+      startDate: weekdayStr,
+      endDate: weekdayStr,
+      totalDays: 1,
+      reason: 'ธุระครอบครัว',
+      status: 'approved',
+      createdAt: `${weekdayStr}T08:00:00.000Z`,
+    };
+
+    const allLeaves = [itTeammateLeave, consultLeave, aeLeave];
+
+    // 1. Server-side filterLeavesForViewer strips other depts AND redacts locationDetail/reason/attachment for employee
+    const empServerLeaves = filterLeavesForViewer(allLeaves, itEmp);
+    expect(empServerLeaves.map((l) => l.id)).toEqual(['LV-CAL-IT-1']);
+    expect(empServerLeaves[0].isRedacted).toBe(true);
+    expect(empServerLeaves[0].locationDetail).toBeUndefined();
+    expect(empServerLeaves[0].attachmentUrl).toBeUndefined();
+    expect(empServerLeaves[0].reason).not.toContain('ผ่าตัดฟันคุดส่วนตัว');
+
+    // 2. Client-side LeaveCalendar (even given UNFILTERED leaves) isolates employee to IT only
+    const empCalHtml = renderToStaticMarkup(
+      <LeaveCalendar
+        currentUser={itEmp}
+        leaves={allLeaves}
+        holidays={[]}
+        onOpenRequestModal={() => {}}
+      />
+    );
+    expect(empCalHtml).toContain('ปาล์ม');
+    expect(empCalHtml).not.toContain('แอน');
+    expect(empCalHtml).not.toContain('มายด์');
+    expect(empCalHtml).not.toContain('ผ่าตัดฟันคุดส่วนตัว');
+    expect(empCalHtml).not.toContain('โรงพยาบาลเอกชนลับ');
+    expect(empCalHtml).toContain('เฉพาะฝ่าย IT');
+    expect(empCalHtml).toContain('รายการลางานในฝ่าย IT');
+    expect(empCalHtml).not.toContain('aria-label="กรองตามแผนก"');
+
+    // 3. Single-department Manager sees ONLY IT leaves (no Consult or AE), no cross-dept dropdown
+    const mgrServerLeaves = filterLeavesForViewer(allLeaves, itHead);
+    expect(mgrServerLeaves.map((l) => l.id)).toEqual(['LV-CAL-IT-1']);
+
+    const mgrCalHtml = renderToStaticMarkup(
+      <LeaveCalendar
+        currentUser={itHead}
+        leaves={allLeaves}
+        holidays={[]}
+        onOpenRequestModal={() => {}}
+      />
+    );
+    expect(mgrCalHtml).toContain('ปาล์ม');
+    expect(mgrCalHtml).not.toContain('แอน');
+    expect(mgrCalHtml).not.toContain('มายด์');
+    expect(mgrCalHtml).toContain('เฉพาะฝ่าย IT');
+    expect(mgrCalHtml).toContain('รายการลางานในฝ่าย IT');
+    expect(mgrCalHtml).not.toContain('aria-label="กรองตามแผนก"');
+
+    // 4. Multi-department Manager sees IT + Consult ONLY (never AE)
+    const multiMgrCalHtml = renderToStaticMarkup(
+      <LeaveCalendar
+        currentUser={multiDeptHead}
+        leaves={allLeaves}
+        holidays={[]}
+        onOpenRequestModal={() => {}}
+      />
+    );
+    expect(multiMgrCalHtml).toContain('ปาล์ม');
+    expect(multiMgrCalHtml).toContain('แอน');
+    expect(multiMgrCalHtml).not.toContain('มายด์');
+    expect(multiMgrCalHtml).toContain('ทุกแผนกที่ดูแล');
+    expect(multiMgrCalHtml).toContain('รายการลางานในฝ่ายที่ดูแล');
+
+    // 5. HR still sees all departments
+    const hrCalHtml = renderToStaticMarkup(
+      <LeaveCalendar
+        currentUser={hrUser}
+        leaves={allLeaves}
+        holidays={[]}
+        onOpenRequestModal={() => {}}
+      />
+    );
+    expect(hrCalHtml).toContain('ปาล์ม');
+    expect(hrCalHtml).toContain('แอน');
+    expect(hrCalHtml).toContain('มายด์');
   });
 });

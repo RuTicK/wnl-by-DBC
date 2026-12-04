@@ -508,7 +508,7 @@ export default function HrDashboardView({
         <div className="p-5 sm:p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-bold text-slate-900 tracking-tight">
-              ตารางสรุปโควต้าวันลาคงเหลือ &amp; สถานะผ่านโปรรายบุคคล (ประจำปี {year})
+              ตารางสรุปโควต้าวันลาคงเหลือรายบุคคล (ประจำปี {year})
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               เก็บเฉพาะข้อมูลตามหลัก PDPA (ไม่มีเบอร์โทรศัพท์) พร้อมคำนวณวันเริ่มงานและโควต้าอัตโนมัติ
