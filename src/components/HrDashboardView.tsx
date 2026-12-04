@@ -1,30 +1,36 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Building2,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   Clock,
   Download,
   FileSpreadsheet,
   PieChart,
+  RotateCcw,
   Search,
   Users,
   X,
 } from 'lucide-react';
 import {
+  calculateUserQuotaSummaryForDateRange,
+  filterLeavesByDateRange,
   formatThaiDate,
   generateLeavesCsv,
   generateQuotaSummaryCsv,
   getAdditionalUserEmails,
-  getLeaveDaysByMonthInYear,
-  getLeaveDaysInYear,
+  getBangkokNow,
+  getLeaveDaysByMonthKeyInDateRange,
+  getLeaveDaysInDateRange,
   getUserEmails,
   LEAVE_TYPE_META,
   REQUESTABLE_LEAVE_TYPES,
   ROLE_META,
+  roundLeaveDays,
 } from '@/lib/leave-utils';
 import {
   COMPANY_DEPARTMENTS,
@@ -41,6 +47,8 @@ interface HrDashboardViewProps {
   holidays?: Holiday[];
   allQuotas: EmployeeQuotaOverview[];
   year: number;
+  initialStartDate?: string;
+  initialEndDate?: string;
   onNavigateToApprovals: () => void;
 }
 
@@ -59,16 +67,85 @@ const MONTH_SHORT_LABELS = [
   'ธ.ค.',
 ];
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function getMonthRange(targetYear: number, monthIndex0: number): {
+  start: string;
+  end: string;
+} {
+  const lastDay = new Date(Date.UTC(targetYear, monthIndex0 + 1, 0)).getUTCDate();
+  return {
+    start: `${targetYear}-${pad2(monthIndex0 + 1)}-01`,
+    end: `${targetYear}-${pad2(monthIndex0 + 1)}-${pad2(lastDay)}`,
+  };
+}
+
 export default function HrDashboardView({
   currentUser,
   leaves,
   holidays = [],
   allQuotas,
   year,
+  initialStartDate,
+  initialEndDate,
   onNavigateToApprovals,
 }: HrDashboardViewProps) {
+  const fullYearStart = `${year}-01-01`;
+  const fullYearEnd = `${year}-12-31`;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
+  const [startDate, setStartDate] = useState<string>(
+    initialStartDate || fullYearStart
+  );
+  const [endDate, setEndDate] = useState<string>(initialEndDate || fullYearEnd);
+
+  useEffect(() => {
+    setStartDate(initialStartDate || `${year}-01-01`);
+    setEndDate(initialEndDate || `${year}-12-31`);
+  }, [year, initialStartDate, initialEndDate]);
+
+  const effectiveStart =
+    startDate && endDate && startDate <= endDate ? startDate : fullYearStart;
+  const effectiveEnd =
+    startDate && endDate && startDate <= endDate ? endDate : fullYearEnd;
+  const isFullYearRange =
+    effectiveStart === fullYearStart && effectiveEnd === fullYearEnd;
+
+  const dateRangePresets = useMemo(() => {
+    const bkk = getBangkokNow();
+    const [bkkYear, bkkMonth] = bkk.dateStr.split('-').map(Number);
+    const thisMonth = getMonthRange(bkkYear, bkkMonth - 1);
+    const prevMonthYear = bkkMonth === 1 ? bkkYear - 1 : bkkYear;
+    const prevMonthIndex = bkkMonth === 1 ? 11 : bkkMonth - 2;
+    const lastMonth = getMonthRange(prevMonthYear, prevMonthIndex);
+    const qStartMonth = Math.floor((bkkMonth - 1) / 3) * 3;
+    const qStart = getMonthRange(bkkYear, qStartMonth).start;
+    const qEnd = getMonthRange(bkkYear, qStartMonth + 2).end;
+
+    return [
+      { id: 'this_month', label: 'เดือนนี้', start: thisMonth.start, end: thisMonth.end },
+      { id: 'last_month', label: 'เดือนที่แล้ว', start: lastMonth.start, end: lastMonth.end },
+      { id: 'this_quarter', label: 'ไตรมาสนี้', start: qStart, end: qEnd },
+      { id: 'full_year', label: `ทั้งปี ${year}`, start: fullYearStart, end: fullYearEnd },
+    ];
+  }, [year, fullYearStart, fullYearEnd]);
+
+  const handleStartDateChange = (nextStart: string) => {
+    setStartDate(nextStart);
+    if (nextStart && endDate && nextStart > endDate) {
+      setEndDate(nextStart);
+    }
+  };
+
+  const handleEndDateChange = (nextEnd: string) => {
+    setEndDate(nextEnd);
+    if (nextEnd && startDate && nextEnd < startDate) {
+      setStartDate(nextEnd);
+    }
+  };
 
   const scopedLeaves = useMemo(() => {
     if (currentUser.role === 'employee') {
@@ -77,7 +154,31 @@ export default function HrDashboardView({
     return leaves;
   }, [leaves, currentUser]);
 
-  // KPIs
+  const rangeLeaves = useMemo(() => {
+    return filterLeavesByDateRange(
+      scopedLeaves,
+      effectiveStart,
+      effectiveEnd,
+      holidays
+    );
+  }, [scopedLeaves, effectiveStart, effectiveEnd, holidays]);
+
+  const rangeAwareQuotas = useMemo(() => {
+    if (isFullYearRange) {
+      return allQuotas;
+    }
+    return allQuotas.map((overview) =>
+      calculateUserQuotaSummaryForDateRange(
+        overview,
+        scopedLeaves,
+        effectiveStart,
+        effectiveEnd,
+        holidays
+      )
+    );
+  }, [isFullYearRange, allQuotas, scopedLeaves, effectiveStart, effectiveEnd, holidays]);
+
+  // KPIs ตามช่วงวันที่เลือก
   const kpis = useMemo(() => {
     let approvedDays = 0;
     let approvedCount = 0;
@@ -86,11 +187,16 @@ export default function HrDashboardView({
 
     for (const l of scopedLeaves) {
       if (!REQUESTABLE_LEAVE_TYPES.includes(l.leaveType)) continue;
-      const daysInYear = getLeaveDaysInYear(l, year, holidays);
-      if (daysInYear <= 0) continue;
+      const daysInRange = getLeaveDaysInDateRange(
+        l,
+        effectiveStart,
+        effectiveEnd,
+        holidays
+      );
+      if (daysInRange <= 0) continue;
 
       if (l.status === 'approved') {
-        approvedDays += daysInYear;
+        approvedDays = roundLeaveDays(approvedDays + daysInRange);
         approvedCount += 1;
       } else if (
         l.status === 'pending_manager' ||
@@ -109,43 +215,108 @@ export default function HrDashboardView({
       pendingHrCount,
       totalEmployees: allQuotas.length,
     };
-  }, [scopedLeaves, year, holidays, allQuotas]);
+  }, [scopedLeaves, effectiveStart, effectiveEnd, holidays, allQuotas]);
 
-  // สถิติการลารายเดือน (12 เดือน แยกตามประเภทการลาทั้ง 3 ประเภท)
+  // สถิติการลารายเดือนตามช่วงวันที่เลือก
   const monthlyStats = useMemo(() => {
-    const months = Array.from({ length: 12 }, (_, idx) => ({
-      monthIndex: idx,
-      label: MONTH_SHORT_LABELS[idx],
-      sick: 0,
-      personal: 0,
-      vacation: 0,
-      wfh: 0,
-      wfa: 0,
-      offsite: 0,
-      total: 0,
-    }));
+    const startYearNum = Number(effectiveStart.slice(0, 4));
+    const endYearNum = Number(effectiveEnd.slice(0, 4));
+    const startMonthKey = effectiveStart.slice(0, 7);
+    const endMonthKey = effectiveEnd.slice(0, 7);
 
-    for (const l of scopedLeaves) {
-      if (l.status !== 'approved' || !REQUESTABLE_LEAVE_TYPES.includes(l.leaveType)) {
-        continue;
+    const monthBuckets: {
+      monthKey: string;
+      label: string;
+      inRange: boolean;
+      sick: number;
+      personal: number;
+      vacation: number;
+      wfh: number;
+      wfa: number;
+      offsite: number;
+      total: number;
+    }[] = [];
+
+    if (startYearNum === endYearNum) {
+      for (let idx = 0; idx < 12; idx++) {
+        const monthKey = `${startYearNum}-${pad2(idx + 1)}`;
+        monthBuckets.push({
+          monthKey,
+          label: MONTH_SHORT_LABELS[idx],
+          inRange: monthKey >= startMonthKey && monthKey <= endMonthKey,
+          sick: 0,
+          personal: 0,
+          vacation: 0,
+          wfh: 0,
+          wfa: 0,
+          offsite: 0,
+          total: 0,
+        });
       }
-      const monthBreakdown = getLeaveDaysByMonthInYear(l, year, holidays);
-      for (let m = 0; m < 12; m++) {
-        if (monthBreakdown[m] > 0) {
-          const lt = l.leaveType;
-          if (lt in months[m]) {
-            months[m][lt] += monthBreakdown[m];
-          }
-          months[m].total += monthBreakdown[m];
+    } else {
+      let curY = startYearNum;
+      let curM = Number(effectiveStart.slice(5, 7)) - 1;
+      let guard = 0;
+      while (guard < 36) {
+        const monthKey = `${curY}-${pad2(curM + 1)}`;
+        if (monthKey > endMonthKey) break;
+        monthBuckets.push({
+          monthKey,
+          label: `${MONTH_SHORT_LABELS[curM]} ${String(curY).slice(-2)}`,
+          inRange: true,
+          sick: 0,
+          personal: 0,
+          vacation: 0,
+          wfh: 0,
+          wfa: 0,
+          offsite: 0,
+          total: 0,
+        });
+        curM += 1;
+        if (curM >= 12) {
+          curM = 0;
+          curY += 1;
         }
+        guard += 1;
       }
     }
 
-    const maxMonthTotal = Math.max(...months.map((m) => m.total), 4);
-    return { months, maxMonthTotal };
-  }, [scopedLeaves, year, holidays]);
+    const bucketMap = new Map(monthBuckets.map((b) => [b.monthKey, b]));
 
-  // สถิติแยกตามแผนก
+    for (const l of scopedLeaves) {
+      if (
+        l.status !== 'approved' ||
+        !REQUESTABLE_LEAVE_TYPES.includes(l.leaveType)
+      ) {
+        continue;
+      }
+      const byMonth = getLeaveDaysByMonthKeyInDateRange(
+        l,
+        effectiveStart,
+        effectiveEnd,
+        holidays
+      );
+      for (const [mKey, days] of byMonth.entries()) {
+        const bucket = bucketMap.get(mKey);
+        if (!bucket || days <= 0) continue;
+        const lt = l.leaveType;
+        if (lt in bucket) {
+          bucket[lt] = roundLeaveDays(bucket[lt] + days);
+        }
+        bucket.total = roundLeaveDays(bucket.total + days);
+      }
+    }
+
+    const maxMonthTotal = Math.max(...monthBuckets.map((m) => m.total), 4);
+    return {
+      months: monthBuckets,
+      maxMonthTotal,
+      isSameYear: startYearNum === endYearNum,
+      chartYear: startYearNum,
+    };
+  }, [scopedLeaves, effectiveStart, effectiveEnd, holidays]);
+
+  // สถิติแยกตามแผนก (สอดคล้องกับช่วงวันที่เลือก)
   const departmentStats = useMemo(() => {
     const map = new Map<
       string,
@@ -159,7 +330,7 @@ export default function HrDashboardView({
       }
     >();
 
-    for (const q of allQuotas) {
+    for (const q of rangeAwareQuotas) {
       const dept = q.user.department;
       if (!map.has(dept)) {
         map.set(dept, {
@@ -173,19 +344,25 @@ export default function HrDashboardView({
       }
       const entry = map.get(dept)!;
       entry.headcount += 1;
-      entry.sick += q.quotas.sick.usedDays;
-      entry.personal += q.quotas.personal.usedDays;
-      entry.vacation += q.quotas.vacation.usedDays;
-      entry.total +=
-        q.quotas.sick.usedDays +
-        q.quotas.personal.usedDays +
-        q.quotas.vacation.usedDays;
+      entry.sick = roundLeaveDays(entry.sick + q.quotas.sick.usedDays);
+      entry.personal = roundLeaveDays(
+        entry.personal + q.quotas.personal.usedDays
+      );
+      entry.vacation = roundLeaveDays(
+        entry.vacation + q.quotas.vacation.usedDays
+      );
+      entry.total = roundLeaveDays(
+        entry.total +
+          q.quotas.sick.usedDays +
+          q.quotas.personal.usedDays +
+          q.quotas.vacation.usedDays
+      );
     }
 
     const list = Array.from(map.values()).sort((a, b) => b.total - a.total);
     const maxDeptTotal = Math.max(...list.map((d) => d.total), 4);
     return { list, maxDeptTotal };
-  }, [allQuotas]);
+  }, [rangeAwareQuotas]);
 
   const departments = useMemo(() => {
     return Array.from(new Set(allQuotas.map((q) => q.user.department))).sort();
@@ -202,7 +379,7 @@ export default function HrDashboardView({
 
   const filteredQuotas = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allQuotas.filter((item) => {
+    return rangeAwareQuotas.filter((item) => {
       if (
         deptFilter !== 'ALL' &&
         (item.user.department || '').trim() !== deptFilter
@@ -219,7 +396,7 @@ export default function HrDashboardView({
         (item.user.position || '').toLowerCase().includes(q)
       );
     });
-  }, [allQuotas, deptFilter, searchQuery]);
+  }, [rangeAwareQuotas, deptFilter, searchQuery]);
 
   const triggerCsvDownload = (csvContent: string, filename: string) => {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -233,14 +410,27 @@ export default function HrDashboardView({
     URL.revokeObjectURL(url);
   };
 
+  const fileRangeSuffix = isFullYearRange
+    ? `${year}`
+    : `${effectiveStart}_to_${effectiveEnd}`;
+
   const handleExportLeavesCsv = () => {
-    const csv = generateLeavesCsv(scopedLeaves);
-    triggerCsvDownload(csv, `wan-nee-la-dbc-leaves-${year}.csv`);
+    const csv = generateLeavesCsv(scopedLeaves, {
+      startDate: effectiveStart,
+      endDate: effectiveEnd,
+      holidays,
+    });
+    triggerCsvDownload(csv, `wan-nee-la-dbc-leaves-${fileRangeSuffix}.csv`);
   };
 
   const handleExportQuotasCsv = () => {
-    const csv = generateQuotaSummaryCsv(filteredQuotas);
-    triggerCsvDownload(csv, `wan-nee-la-dbc-quotas-${year}.csv`);
+    const csv = generateQuotaSummaryCsv(
+      filteredQuotas,
+      isFullYearRange
+        ? undefined
+        : { startDate: effectiveStart, endDate: effectiveEnd }
+    );
+    triggerCsvDownload(csv, `wan-nee-la-dbc-quotas-${fileRangeSuffix}.csv`);
   };
 
   if (
@@ -258,45 +448,133 @@ export default function HrDashboardView({
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      {/* Header & Export Buttons */}
-      <div className="rounded-2xl bg-white p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)] border border-slate-200/75 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-[#0066FF] border border-blue-200/60 shrink-0">
-            <BarChart3 className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-                สถิติการลา &amp; โควต้าพนักงาน
-              </h2>
-              <span className="rounded-full bg-blue-50 border border-blue-200/70 px-2.5 py-0.5 text-xs font-semibold text-[#0066FF] tabular-nums whitespace-nowrap shrink-0">
-                ประจำปี {year}
-              </span>
+      {/* Header, Date Range Filter & Export Buttons */}
+      <div className="rounded-2xl bg-white p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)] border border-slate-200/75 space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-[#0066FF] border border-blue-200/60 shrink-0">
+              <BarChart3 className="h-5 w-5" />
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              ภาพรวมสถิติการลาและโควต้าคงเหลือทั้งองค์กร
-            </p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+                  สถิติการลา &amp; โควต้าพนักงาน
+                </h2>
+                <span className="rounded-full bg-blue-50 border border-blue-200/70 px-2.5 py-0.5 text-xs font-semibold text-[#0066FF] tabular-nums whitespace-nowrap shrink-0">
+                  {isFullYearRange
+                    ? `ประจำปี ${year}`
+                    : `${formatThaiDate(effectiveStart, true)} – ${formatThaiDate(effectiveEnd, true)}`}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {isFullYearRange
+                  ? 'ภาพรวมสถิติการลาและโควต้าคงเหลือทั้งองค์กร'
+                  : 'แสดงข้อมูลและส่งออกรายงาน (Export) เฉพาะช่วงวันที่เลือก'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportQuotasCsv}
+              className="rounded-xl border border-slate-200/90 bg-white hover:bg-emerald-50/70 hover:border-emerald-200 hover:text-emerald-800 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 transition flex items-center gap-2 cursor-pointer min-h-[40px]"
+              title={`Export สรุปโควต้าช่วง ${effectiveStart} ถึง ${effectiveEnd}`}
+            >
+              <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+              <span>Export สรุปโควต้า (Excel/CSV)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportLeavesCsv}
+              className="rounded-xl bg-[#0066FF] hover:bg-[#0052CC] px-4 py-2 text-xs sm:text-sm font-semibold text-white transition flex items-center gap-2 cursor-pointer shadow-xs min-h-[40px]"
+              title={`Export ประวัติการลาช่วง ${effectiveStart} ถึง ${effectiveEnd}`}
+            >
+              <Download className="h-4 w-4" />
+              <span>Export ประวัติการลา (Excel/CSV)</span>
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportQuotasCsv}
-            className="rounded-xl border border-slate-200/90 bg-white hover:bg-emerald-50/70 hover:border-emerald-200 hover:text-emerald-800 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 transition flex items-center gap-2 cursor-pointer min-h-[40px]"
-          >
-            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-            <span>Export สรุปโควต้า (Excel/CSV)</span>
-          </button>
+        {/* Date Range Filter Bar */}
+        <div className="border-t border-slate-100 pt-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 shrink-0">
+              <Calendar className="h-3.5 w-3.5 text-[#0066FF]" />
+              <span>ช่วงวันที่ดูข้อมูล &amp; Export:</span>
+            </div>
 
-          <button
-            type="button"
-            onClick={handleExportLeavesCsv}
-            className="rounded-xl bg-[#0066FF] hover:bg-[#0052CC] px-4 py-2 text-xs sm:text-sm font-semibold text-white transition flex items-center gap-2 cursor-pointer shadow-xs min-h-[40px]"
-          >
-            <Download className="h-4 w-4" />
-            <span>Export ประวัติการลา (Excel/CSV)</span>
-          </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 px-2.5 py-1.5 text-xs font-medium text-slate-500 focus-within:border-[#0066FF] focus-within:bg-white transition">
+                <span>ตั้งแต่</span>
+                <input
+                  type="date"
+                  value={effectiveStart}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
+                  aria-label="วันที่เริ่มต้น"
+                  className="bg-transparent font-semibold text-slate-800 focus:outline-hidden cursor-pointer text-xs tabular-nums"
+                />
+              </label>
+
+              <span className="text-xs text-slate-400">ถึง</span>
+
+              <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 px-2.5 py-1.5 text-xs font-medium text-slate-500 focus-within:border-[#0066FF] focus-within:bg-white transition">
+                <span>ถึง</span>
+                <input
+                  type="date"
+                  value={effectiveEnd}
+                  min={effectiveStart}
+                  onChange={(e) => handleEndDateChange(e.target.value)}
+                  aria-label="วันที่สิ้นสุด"
+                  className="bg-transparent font-semibold text-slate-800 focus:outline-hidden cursor-pointer text-xs tabular-nums"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {dateRangePresets.map((preset) => {
+              const isActive =
+                effectiveStart === preset.start && effectiveEnd === preset.end;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setStartDate(preset.start);
+                    setEndDate(preset.end);
+                  }}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#0066FF] text-white shadow-xs'
+                      : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+
+            {!isFullYearRange && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStartDate(fullYearStart);
+                  setEndDate(fullYearEnd);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition cursor-pointer whitespace-nowrap"
+                title={`รีเซ็ตกลับไปดูทั้งปี ${year}`}
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>รีเซ็ต</span>
+              </button>
+            )}
+
+            <span className="inline-flex items-center rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+              ใบลาในช่วงนี้ {rangeLeaves.length} รายการ
+            </span>
+          </div>
         </div>
       </div>
 
@@ -304,7 +582,11 @@ export default function HrDashboardView({
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
         <div className="rounded-2xl bg-white p-4 sm:p-5 border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
-            <span>อนุมัติแล้วรวม (ปีนี้)</span>
+            <span>
+              {isFullYearRange
+                ? 'อนุมัติแล้วรวม (ปีนี้)'
+                : 'อนุมัติแล้วรวม (ช่วงที่เลือก)'}
+            </span>
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200/60 shrink-0">
               <CheckCircle2 className="h-4 w-4" />
             </span>
@@ -385,7 +667,15 @@ export default function HrDashboardView({
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
                 <BarChart3 className="h-4.5 w-4.5 text-[#0066FF] shrink-0" />
-                <span>กราฟสรุปจำนวนวันลารายเดือน (ม.ค. - ธ.ค.)</span>
+                <span>
+                  {monthlyStats.isSameYear
+                    ? `กราฟสรุปจำนวนวันลารายเดือน (${
+                        isFullYearRange
+                          ? 'ม.ค. - ธ.ค.'
+                          : `${formatThaiDate(effectiveStart, true)} – ${formatThaiDate(effectiveEnd, true)}`
+                      })`
+                    : `กราฟสรุปจำนวนวันลารายเดือน (${formatThaiDate(effectiveStart, true)} – ${formatThaiDate(effectiveEnd, true)})`}
+                </span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 แสดงจำนวนวันแยกตามประเภทการลาทั้ง {REQUESTABLE_LEAVE_TYPES.length} ประเภทในแต่ละเดือน
@@ -405,7 +695,18 @@ export default function HrDashboardView({
           </div>
 
           <div className="overflow-x-auto momentum-scroll pb-1">
-            <div className="grid grid-cols-12 gap-1.5 sm:gap-2 items-end h-56 min-w-[440px] pt-6 pb-2 px-1 border-b border-slate-100">
+            <div
+              className={`grid gap-1.5 sm:gap-2 items-end h-56 min-w-[440px] pt-6 pb-2 px-1 border-b border-slate-100 ${
+                monthlyStats.months.length === 12 ? 'grid-cols-12' : ''
+              }`}
+              style={
+                monthlyStats.months.length === 12
+                  ? undefined
+                  : {
+                      gridTemplateColumns: `repeat(${Math.max(1, monthlyStats.months.length)}, minmax(34px, 1fr))`,
+                    }
+              }
+            >
             {monthlyStats.months.map((m) => {
               const heightPct =
                 m.total > 0
@@ -414,8 +715,10 @@ export default function HrDashboardView({
 
               return (
                 <div
-                  key={m.label}
-                  className="flex flex-col items-center justify-end h-full group"
+                  key={m.monthKey}
+                  className={`flex flex-col items-center justify-end h-full group ${
+                    m.inRange ? '' : 'opacity-35'
+                  }`}
                 >
                   <div className="text-[11px] font-semibold text-slate-500 group-hover:text-slate-900 mb-1 tabular-nums transition-colors">
                     {m.total > 0 ? m.total : ''}
@@ -459,7 +762,9 @@ export default function HrDashboardView({
               <span>สถิติแยกตามแผนก (Department Summary)</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              เปรียบเทียบจำนวนวันลาในแต่ละแผนก
+              {isFullYearRange
+                ? 'เปรียบเทียบจำนวนวันลาในแต่ละแผนก'
+                : `เปรียบเทียบจำนวนวันลาในแต่ละแผนก (${formatThaiDate(effectiveStart, true)} – ${formatThaiDate(effectiveEnd, true)})`}
             </p>
           </div>
 
@@ -508,10 +813,14 @@ export default function HrDashboardView({
         <div className="p-5 sm:p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-bold text-slate-900 tracking-tight">
-              ตารางสรุปโควต้าวันลาคงเหลือรายบุคคล (ประจำปี {year})
+              {isFullYearRange
+                ? `ตารางสรุปโควต้าวันลาคงเหลือรายบุคคล (ประจำปี ${year})`
+                : `ตารางสรุปการลารายบุคคล (${formatThaiDate(effectiveStart, true)} – ${formatThaiDate(effectiveEnd, true)})`}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              เก็บเฉพาะข้อมูลตามหลัก PDPA (ไม่มีเบอร์โทรศัพท์) พร้อมคำนวณวันเริ่มงานและโควต้าอัตโนมัติ
+              {isFullYearRange
+                ? 'เก็บเฉพาะข้อมูลตามหลัก PDPA (ไม่มีเบอร์โทรศัพท์) พร้อมคำนวณวันเริ่มงานและโควต้าอัตโนมัติ'
+                : 'แสดงจำนวนวันลาที่ใช้จริงในช่วงวันที่เลือก พร้อมยอดโควต้าคงเหลือประจำปี'}
             </p>
           </div>
 
@@ -640,16 +949,34 @@ export default function HrDashboardView({
                     const q = row.quotas[t];
                     return (
                       <td key={t} className="py-3.5 px-3 text-center tabular-nums whitespace-nowrap">
-                        <span className="font-bold text-sm sm:text-base text-slate-900">
-                          {q.remainingDays}
-                        </span>
-                        <span className="text-slate-400 text-xs">
-                          {' '}
-                          / {q.totalQuota}
-                        </span>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          ใช้แล้ว {q.usedDays} วัน
-                        </div>
+                        {isFullYearRange ? (
+                          <>
+                            <span className="font-bold text-sm sm:text-base text-slate-900">
+                              {q.remainingDays}
+                            </span>
+                            <span className="text-slate-400 text-xs">
+                              {' '}
+                              / {q.totalQuota}
+                            </span>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              ใช้แล้ว {q.usedDays} วัน
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <span
+                              className={`font-bold text-sm sm:text-base ${
+                                q.usedDays > 0 ? 'text-[#0066FF]' : 'text-slate-400'
+                              }`}
+                            >
+                              {q.usedDays}
+                            </span>
+                            <span className="text-slate-400 text-xs"> วัน</span>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              คงเหลือ {q.remainingDays} / {q.totalQuota}
+                            </div>
+                          </>
+                        )}
                       </td>
                     );
                   })}

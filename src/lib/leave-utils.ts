@@ -1570,6 +1570,151 @@ export function getLeaveDaysByMonthInYear(
 }
 
 /**
+ * คำนวณจำนวนวันลาของใบลาที่ตกอยู่ในช่วงวันที่ระบุ [rangeStart, rangeEnd] (inclusive, YYYY-MM-DD)
+ * รองรับกรณีลาข้ามเดือน/ข้ามปี วันหยุดนักขัตฤกษ์ ลารายชั่วโมง ครึ่งวัน และกรณีคืนวันลาบางส่วน
+ */
+export function getLeaveDaysInDateRange(
+  req: LeaveRequest,
+  rangeStart: string,
+  rangeEnd: string,
+  holidays: Holiday[] = []
+): number {
+  if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) return 0;
+  if (!req.startDate || !req.endDate) return 0;
+  if (req.endDate < rangeStart || req.startDate > rangeEnd) return 0;
+
+  if (req.startDate >= rangeStart && req.endDate <= rangeEnd) {
+    return roundLeaveDays(Number(req.totalDays));
+  }
+
+  const weights = getEffectiveDateWeightsForLeave(req, holidays);
+  let sum = 0;
+  for (const [d, w] of weights.entries()) {
+    if (d >= rangeStart && d <= rangeEnd) {
+      sum = roundLeaveDays(sum + w);
+    }
+  }
+  return sum;
+}
+
+/**
+ * แยกจำนวนวันลาของใบลาลงในแต่ละเดือน ('YYYY-MM') เฉพาะวันที่ตกอยู่ในช่วง [rangeStart, rangeEnd]
+ */
+export function getLeaveDaysByMonthKeyInDateRange(
+  req: LeaveRequest,
+  rangeStart: string,
+  rangeEnd: string,
+  holidays: Holiday[] = []
+): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) return map;
+  if (!req.startDate || !req.endDate) return map;
+  if (req.endDate < rangeStart || req.startDate > rangeEnd) return map;
+
+  if (
+    req.startDate >= rangeStart &&
+    req.endDate <= rangeEnd &&
+    req.startDate.slice(0, 7) === req.endDate.slice(0, 7)
+  ) {
+    const total = roundLeaveDays(Number(req.totalDays));
+    if (total > 0) {
+      map.set(req.startDate.slice(0, 7), total);
+    }
+    return map;
+  }
+
+  const weights = getEffectiveDateWeightsForLeave(req, holidays);
+  for (const [d, w] of weights.entries()) {
+    if (d >= rangeStart && d <= rangeEnd && w > 0) {
+      const monthKey = d.slice(0, 7);
+      map.set(monthKey, roundLeaveDays((map.get(monthKey) || 0) + w));
+    }
+  }
+  return map;
+}
+
+/**
+ * กรองรายการใบลาให้เหลือเฉพาะรายการที่ตกอยู่ในช่วงวันที่ระบุ [rangeStart, rangeEnd]
+ */
+export function filterLeavesByDateRange(
+  leaves: LeaveRequest[],
+  rangeStart: string,
+  rangeEnd: string,
+  holidays: Holiday[] = []
+): LeaveRequest[] {
+  if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) return [];
+  return leaves.filter((l) => {
+    if (!l.startDate || !l.endDate) return false;
+    if (l.endDate < rangeStart || l.startDate > rangeEnd) return false;
+    if (l.status !== 'rejected' && l.status !== 'cancelled') {
+      return getLeaveDaysInDateRange(l, rangeStart, rangeEnd, holidays) > 0;
+    }
+    return true;
+  });
+}
+
+/**
+ * คำนวณสรุปวันลาที่ใช้ไปและรออนุมัติของพนักงานในช่วงวันที่ระบุ [rangeStart, rangeEnd]
+ * โดยยังคงค่าโควต้ามาตรฐานและโควต้าคงเหลือประจำปีจาก baseOverview ไว้อย่างถูกต้อง
+ */
+export function calculateUserQuotaSummaryForDateRange(
+  baseOverview: EmployeeQuotaOverview,
+  leaveRequests: LeaveRequest[],
+  rangeStart: string,
+  rangeEnd: string,
+  holidays: Holiday[] = []
+): EmployeeQuotaOverview {
+  const quotas = {} as Record<LeaveType, QuotaSummaryItem>;
+  let totalUsed = 0;
+  let totalPending = 0;
+
+  for (const t of ALL_LEAVE_TYPES) {
+    const baseItem = baseOverview.quotas[t];
+    let usedDays = 0;
+    let pendingDays = 0;
+
+    for (const req of leaveRequests) {
+      if (req.userId !== baseOverview.user.id) continue;
+      if (req.leaveType !== t) continue;
+
+      const daysInRange = getLeaveDaysInDateRange(
+        req,
+        rangeStart,
+        rangeEnd,
+        holidays
+      );
+      if (daysInRange <= 0) continue;
+
+      if (req.status === 'approved') {
+        usedDays = roundLeaveDays(usedDays + daysInRange);
+      } else if (
+        req.status === 'pending_manager' ||
+        req.status === 'pending_c_level' ||
+        req.status === 'pending_hr'
+      ) {
+        pendingDays = roundLeaveDays(pendingDays + daysInRange);
+      }
+    }
+
+    quotas[t] = {
+      ...baseItem,
+      usedDays,
+      pendingDays,
+    };
+
+    totalUsed = roundLeaveDays(totalUsed + usedDays);
+    totalPending = roundLeaveDays(totalPending + pendingDays);
+  }
+
+  return {
+    ...baseOverview,
+    quotas,
+    totalUsed,
+    totalPending,
+  };
+}
+
+/**
  * คำนวณโควต้าวันลาและสถานะผ่านโปรของพนักงานรายคนในปีที่ระบุ
  * - สำหรับ 'offsite' (ทำงานนอกสถานที่) หรือ 'wfh'/'wfa' ที่ตั้งค่าโควต้าเป็น 0 จะถือเป็น "ไม่จำกัดโควต้า (isUnlimited = true)"
  */
@@ -2120,9 +2265,30 @@ export function escapeCsvCell(value: string | number | undefined | null): string
 }
 
 /**
- * สร้างเนื้อหาไฟล์ CSV ประวัติการลาทั้งหมด
+ * สร้างเนื้อหาไฟล์ CSV ประวัติการลาทั้งหมด (รองรับการกรองและคำนวณวันลาตามช่วงวันที่เลือก)
  */
-export function generateLeavesCsv(leaves: LeaveRequest[]): string {
+export function generateLeavesCsv(
+  leaves: LeaveRequest[],
+  options?: {
+    startDate?: string;
+    endDate?: string;
+    holidays?: Holiday[];
+  }
+): string {
+  const hasRange = Boolean(
+    options?.startDate &&
+      options?.endDate &&
+      options.startDate <= options.endDate
+  );
+  const targetLeaves = hasRange
+    ? filterLeavesByDateRange(
+        leaves,
+        options!.startDate!,
+        options!.endDate!,
+        options?.holidays || []
+      )
+    : leaves;
+
   const headers = [
     'รหัสใบลา',
     'รหัสพนักงาน',
@@ -2133,6 +2299,7 @@ export function generateLeavesCsv(leaves: LeaveRequest[]): string {
     'วันที่เริ่ม',
     'วันที่สิ้นสุด',
     'จำนวนวันสุทธิ',
+    ...(hasRange ? ['จำนวนวันในช่วงที่เลือก'] : []),
     'สถานะ',
     'สถานที่/ลูกค้า (ถ้ามี)',
     'เหตุผล/รายละเอียด',
@@ -2142,7 +2309,7 @@ export function generateLeavesCsv(leaves: LeaveRequest[]): string {
     'วันที่ยื่นรายการ',
   ];
 
-  const rows = leaves.map((l) => [
+  const rows = targetLeaves.map((l) => [
     l.id,
     l.userId,
     l.userName,
@@ -2152,6 +2319,18 @@ export function generateLeavesCsv(leaves: LeaveRequest[]): string {
     l.startDate,
     l.endDate,
     l.totalDays,
+    ...(hasRange
+      ? [
+          l.status === 'rejected' || l.status === 'cancelled'
+            ? 0
+            : getLeaveDaysInDateRange(
+                l,
+                options!.startDate!,
+                options!.endDate!,
+                options?.holidays || []
+              ),
+        ]
+      : []),
     STATUS_META[l.status]?.label || l.status,
     l.locationDetail || '-',
     l.reason,
@@ -2172,11 +2351,24 @@ export function generateLeavesCsv(leaves: LeaveRequest[]): string {
 }
 
 /**
- * สร้างเนื้อหาไฟล์ CSV สรุปโควต้าวันลาคงเหลือรายบุคคล
+ * สร้างเนื้อหาไฟล์ CSV สรุปโควต้าวันลาคงเหลือรายบุคคล (รองรับรายงานตามช่วงวันที่เลือก)
  */
 export function generateQuotaSummaryCsv(
-  overviews: EmployeeQuotaOverview[]
+  overviews: EmployeeQuotaOverview[],
+  options?: {
+    startDate?: string;
+    endDate?: string;
+  }
 ): string {
+  const hasRange = Boolean(
+    options?.startDate &&
+      options?.endDate &&
+      options.startDate <= options.endDate
+  );
+  const periodLabel = hasRange
+    ? `${options!.startDate} ถึง ${options!.endDate}`
+    : null;
+
   const headers = [
     'รหัสพนักงาน',
     'ชื่อภาษาไทย',
@@ -2185,21 +2377,25 @@ export function generateQuotaSummaryCsv(
     'แผนก',
     'ตำแหน่ง',
     'วันที่เริ่มงาน',
-    'ปี',
+    hasRange ? 'ช่วงวันที่รายงาน' : 'ปี',
     'โควต้าลาป่วย',
-    'ใช้ไป (ลาป่วย)',
-    'คงเหลือ (ลาป่วย)',
+    hasRange ? 'ใช้ไปในช่วง (ลาป่วย)' : 'ใช้ไป (ลาป่วย)',
+    hasRange ? 'คงเหลือทั้งปี (ลาป่วย)' : 'คงเหลือ (ลาป่วย)',
     'โควต้าลากิจ',
-    'ใช้ไป (ลากิจ)',
-    'คงเหลือ (ลากิจ)',
+    hasRange ? 'ใช้ไปในช่วง (ลากิจ)' : 'ใช้ไป (ลากิจ)',
+    hasRange ? 'คงเหลือทั้งปี (ลากิจ)' : 'คงเหลือ (ลากิจ)',
     'โควต้าลาพักร้อน',
-    'ใช้ไป (ลาพักร้อน)',
-    'คงเหลือ (ลาพักร้อน)',
-    'ใช้ไป (WFH)',
-    ...(ENABLE_WFA ? ['ใช้ไป (WFA)'] : []),
-    'ใช้ไป (ทำงานนอกสถานที่)',
-    'รวมวันลา/ปฏิบัติงานนอกสถานที่ทั้งหมด',
-    'รวมรออนุมัติ',
+    hasRange ? 'ใช้ไปในช่วง (ลาพักร้อน)' : 'ใช้ไป (ลาพักร้อน)',
+    hasRange ? 'คงเหลือทั้งปี (ลาพักร้อน)' : 'คงเหลือ (ลาพักร้อน)',
+    hasRange ? 'ใช้ไปในช่วง (WFH)' : 'ใช้ไป (WFH)',
+    ...(ENABLE_WFA
+      ? [hasRange ? 'ใช้ไปในช่วง (WFA)' : 'ใช้ไป (WFA)']
+      : []),
+    hasRange ? 'ใช้ไปในช่วง (ทำงานนอกสถานที่)' : 'ใช้ไป (ทำงานนอกสถานที่)',
+    hasRange
+      ? 'รวมวันลา/ปฏิบัติงานในช่วงที่เลือก'
+      : 'รวมวันลา/ปฏิบัติงานนอกสถานที่ทั้งหมด',
+    hasRange ? 'รวมรออนุมัติในช่วงที่เลือก' : 'รวมรออนุมัติ',
   ];
 
   const rows = overviews.map((o) => [
@@ -2210,7 +2406,7 @@ export function generateQuotaSummaryCsv(
     o.user.department,
     o.user.position,
     o.user.startDate,
-    o.year,
+    periodLabel ?? o.year,
     o.quotas.sick.totalQuota,
     o.quotas.sick.usedDays,
     o.quotas.sick.remainingDays,
