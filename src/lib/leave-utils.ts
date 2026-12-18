@@ -2233,6 +2233,28 @@ export function getNextApproversForLeave(
 }
 
 /**
+ * ค้นหาผู้บริหารระดับสูง (C-Level) ที่สังกัดหรือดูแลฝ่าย "สำนักงาน"
+ * เพื่อส่งอีเมลแจ้งเพื่อทราบเมื่อใบลา (ลาป่วย / ลากิจ / ลาพักร้อน) ได้รับการอนุมัติครบขั้นตอนจาก HR แล้ว
+ */
+export function getOfficeCLevelRecipientsForLeave(
+  leave: LeaveRequest,
+  allUsers: SafeUser[]
+): SafeUser[] {
+  if (!QUOTA_TRACKED_LEAVE_TYPES.includes(leave.leaveType)) {
+    return [];
+  }
+  return allUsers.filter((u) => {
+    if (u.role !== 'c_level') return false;
+    if (!u.email?.trim()) return false;
+    if (u.id === leave.userId) return false;
+    const primaryDept = (u.department || '').trim().toLowerCase();
+    return (
+      primaryDept === 'สำนักงาน' || canActorManageDepartment(u, 'สำนักงาน')
+    );
+  });
+}
+
+/**
  * คืนค่ารายชื่อผู้อนุมัติในขั้นถัดไปของ "คำขอคืนวันลา"
  */
 export function getNextApproversForReturn(

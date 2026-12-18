@@ -389,6 +389,84 @@ export async function sendLeaveApprovedRequesterEmail(
 }
 
 /**
+ * 2B. แจ้งเพื่อทราบไปยังผู้บริหาร (C-Level ฝ่ายสำนักงาน) เมื่อใบลา (ลาป่วย/ลากิจ/ลาพักร้อน)
+ * ผ่านการอนุมัติขั้นสุดท้ายจาก HR เรียบร้อยแล้ว
+ */
+export async function sendLeaveApprovedOfficeCLevelEmail(
+  leave: LeaveRequest,
+  recipients: SafeUser[],
+  finalApprover?: Pick<SafeUser, 'name'>
+): Promise<EmailSendResult> {
+  const cfg = getEffectiveEmailConfig();
+  const appUrl = cfg.appBaseUrl;
+  const typeLabel = LEAVE_TYPE_META[leave.leaveType]?.label || leave.leaveType;
+  const dateRange = formatDateRangeThai(leave.startDate, leave.endDate);
+  const durationLabel = formatDurationLabel(leave);
+  const daysStr = formatDaysWithHours(leave.totalDays);
+
+  const step1ApproverName =
+    leave.managerApproval?.approvedByName ||
+    leave.cLevelApproval?.approvedByName;
+
+  const subject = `[วันนี้ลา by DBC] แจ้งเพื่อทราบ: อนุมัติใบ${typeLabel}ของ${leave.userName} (#${leave.id})`;
+
+  const approvalSummaryParts: string[] = [];
+  if (step1ApproverName) {
+    approvalSummaryParts.push(`ขั้นที่ 1 โดย ${step1ApproverName}`);
+  }
+  if (finalApprover?.name) {
+    approvalSummaryParts.push(`ขั้นสุดท้าย (HR) โดย ${finalApprover.name}`);
+  }
+  const approvalSummaryHtml =
+    approvalSummaryParts.length > 0
+      ? `<div style="margin:0 0 14px;padding:10px 14px;border-radius:10px;background-color:#eff6ff;border:1px solid #bfdbfe;font-size:13px;color:#1e40af;">
+          <strong>สายการอนุมัติ:</strong> ${escapeHtml(approvalSummaryParts.join(' → '))}
+        </div>`
+      : '';
+
+  const bodyHtml = `
+    <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#334155;">
+      เรียน ผู้บริหาร (C-Level ฝ่ายสำนักงาน),<br/>
+      แจ้งเพื่อทราบ ใบคำขอ<strong>${escapeHtml(typeLabel)}</strong>ของคุณ <strong>${escapeHtml(leave.userName)}</strong> (ฝ่าย ${escapeHtml(leave.department || '-')}) ได้รับการ<strong>อนุมัติครบทุกขั้นตอนเรียบร้อยแล้ว</strong>
+    </p>
+    ${approvalSummaryHtml}
+    ${buildLeaveDetailsTableHtml(leave)}
+  `;
+
+  const text = [
+    `[วันนี้ลา by DBC] แจ้งเพื่อทราบ: อนุมัติใบ${typeLabel}เรียบร้อยแล้ว`,
+    'เรียน ผู้บริหาร (C-Level ฝ่ายสำนักงาน)',
+    `เลขที่ใบลา: #${leave.id}`,
+    `พนักงาน: ${leave.userName} (${leave.userId})`,
+    `ฝ่าย/แผนก: ${leave.department || '-'}`,
+    `ประเภท: ${typeLabel} (${durationLabel})`,
+    `ช่วงวันที่: ${dateRange} (รวม ${daysStr})`,
+    `เหตุผล: ${leave.reason || '-'}`,
+    approvalSummaryParts.length > 0
+      ? `สายการอนุมัติ: ${approvalSummaryParts.join(' -> ')}`
+      : '',
+    '',
+    `ตรวจสอบรายละเอียดในระบบได้ที่: ${appUrl}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return sendEmail({
+    to: recipients.map((r) => r.email),
+    subject,
+    text,
+    html: wrapEmailHtml(
+      `แจ้งเพื่อทราบ: อนุมัติคำขอ${typeLabel}เรียบร้อยแล้ว`,
+      'แจ้งเพื่อทราบ (C-Level ฝ่ายสำนักงาน)',
+      '#0066FF',
+      bodyHtml,
+      appUrl,
+      'เปิดดูในระบบ วันนี้ลา by DBC'
+    ),
+  });
+}
+
+/**
  * 3. แจ้งเตือนกลับไปยังผู้ยื่นใบลาเมื่อถูกปฏิเสธ
  */
 export async function sendLeaveRejectedRequesterEmail(

@@ -30,6 +30,7 @@ import {
   getInitialLeaveStatus,
   getNextApproversForLeave,
   getNextApproversForReturn,
+  getOfficeCLevelRecipientsForLeave,
   getUserEmails,
   hasPendingReturnRequest,
   isSuperAdminEmail,
@@ -50,6 +51,7 @@ import {
   WORKING_HOURS_PER_DAY,
 } from './leave-utils';
 import {
+  sendLeaveApprovedOfficeCLevelEmail,
   sendLeaveApprovedRequesterEmail,
   sendLeaveApproverNotificationEmail,
   sendLeaveRejectedRequesterEmail,
@@ -1581,6 +1583,17 @@ export async function processLeaveAction(
         lockedRes.leave,
         lockedRes.requester,
         lockedRes.quotaOverview,
+        lockedRes.actor
+      );
+    }
+    const officeCLevelRecipients = getOfficeCLevelRecipientsForLeave(
+      lockedRes.leave,
+      lockedRes.usersSnapshot.map(toSafeUser)
+    );
+    if (officeCLevelRecipients.length > 0) {
+      await sendLeaveApprovedOfficeCLevelEmail(
+        lockedRes.leave,
+        officeCLevelRecipients,
         lockedRes.actor
       );
     }

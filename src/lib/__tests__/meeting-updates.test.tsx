@@ -1092,5 +1092,134 @@ describe('Meeting Requirements Suite: Check-in Privacy, Dual WFH, Hourly Persona
         });
       }
     });
+
+    it('notifies Office C-Level (ฝ่ายสำนักงาน) via email after HR final approval for sick, personal, and vacation leaves — but NOT for WFH or non-office C-Levels', async () => {
+      // 1. Add two Office C-Levels (one with department='สำนักงาน', one with managedDepartments=['สำนักงาน'])
+      //    and one non-office C-Level (managedDepartments=['AE'])
+      await upsertEmployee(hrUser.id, {
+        id: 'EMP-CL-OFF1',
+        name: 'ผู้บริหาร สำนักงานหนึ่ง',
+        email: 'clevel.office1@dbcgroup.asia',
+        role: 'c_level',
+        department: 'สำนักงาน',
+        position: 'Chief Administrative Officer',
+        startDate: '',
+      });
+      await upsertEmployee(hrUser.id, {
+        id: 'EMP-CL-OFF2',
+        name: 'ผู้บริหาร สำนักงานสอง',
+        email: 'clevel.office2@dbcgroup.asia',
+        role: 'c_level',
+        department: 'Executive (C-Level)',
+        managedDepartments: ['สำนักงาน'],
+        position: 'COO',
+        startDate: '',
+      });
+      await upsertEmployee(hrUser.id, {
+        id: 'EMP-CL-AE',
+        name: 'ผู้บริหาร เออี',
+        email: 'clevel.ae@dbcgroup.asia',
+        role: 'c_level',
+        department: 'Executive (C-Level)',
+        managedDepartments: ['AE'],
+        position: 'CCO',
+        startDate: '',
+      });
+
+      // 2. Test all 3 leave types: sick, personal, vacation
+      const testCases: Array<{
+        leaveType: 'sick' | 'personal' | 'vacation';
+        date: string;
+      }> = [
+        { leaveType: 'sick', date: '2026-08-03' },
+        { leaveType: 'personal', date: '2026-08-04' },
+        { leaveType: 'vacation', date: '2026-08-05' },
+      ];
+
+      for (const tc of testCases) {
+        sentEmails.length = 0;
+        const created = await createLeaveRequest(itEmployee.id, {
+          leaveType: tc.leaveType,
+          durationType: 'full',
+          startDate: tc.date,
+          endDate: tc.date,
+          reason: `ทดสอบ ${tc.leaveType}`,
+        });
+        expect(created.success).toBe(true);
+
+        // Step 1 (Manager approves) -> Office C-Level must NOT be emailed yet
+        sentEmails.length = 0;
+        const step1 = await processLeaveAction(
+          itManager.id,
+          created.leave!.id,
+          'approve'
+        );
+        expect(step1.success).toBe(true);
+        expect(
+          sentEmails.some((m) =>
+            m.to.includes('clevel.office1@dbcgroup.asia')
+          )
+        ).toBe(false);
+
+        // Step 2 (HR final approves) -> Both requester AND Office C-Levels receive email; non-office C-Level does NOT
+        sentEmails.length = 0;
+        const step2 = await processLeaveAction(
+          hrUser.id,
+          created.leave!.id,
+          'approve'
+        );
+        expect(step2.success).toBe(true);
+
+        const requesterEmail = sentEmails.find((m) =>
+          m.to.includes(itEmployee.email)
+        );
+        expect(requesterEmail).toBeDefined();
+
+        const officeFyiEmail = sentEmails.find((m) =>
+          m.subject.includes('แจ้งเพื่อทราบ')
+        );
+        expect(officeFyiEmail).toBeDefined();
+        expect(officeFyiEmail!.to).toContain('clevel.office1@dbcgroup.asia');
+        expect(officeFyiEmail!.to).toContain('clevel.office2@dbcgroup.asia');
+        expect(officeFyiEmail!.to).not.toContain('clevel.ae@dbcgroup.asia');
+        expect(officeFyiEmail!.to).not.toContain(cLevelUser.email);
+        expect(officeFyiEmail!.html).toContain('C-Level ฝ่ายสำนักงาน');
+      }
+
+      // 3. WFH final approval must NOT trigger Office C-Level FYI email
+      sentEmails.length = 0;
+      const wfh = await createLeaveRequest(itEmployee.id, {
+        leaveType: 'wfh',
+        durationType: 'full',
+        startDate: '2026-08-06',
+        endDate: '2026-08-06',
+        reason: 'ทำงานที่บ้าน',
+      });
+      await processLeaveAction(itManager.id, wfh.leave!.id, 'approve');
+      sentEmails.length = 0;
+      await processLeaveAction(hrUser.id, wfh.leave!.id, 'approve');
+      expect(
+        sentEmails.some((m) => m.subject.includes('แจ้งเพื่อทราบ'))
+      ).toBe(false);
+
+      // 4. Office C-Level requesting their own leave does NOT get a duplicate FYI email to themselves
+      sentEmails.length = 0;
+      const selfLeave = await createLeaveRequest('EMP-CL-OFF1', {
+        leaveType: 'vacation',
+        durationType: 'full',
+        startDate: '2026-08-07',
+        endDate: '2026-08-07',
+        reason: 'พักผ่อน',
+      });
+      expect(selfLeave.success).toBe(true);
+      sentEmails.length = 0;
+      await processLeaveAction(hrUser.id, selfLeave.leave!.id, 'approve');
+      const fyiForSelfLeave = sentEmails.find((m) =>
+        m.subject.includes('แจ้งเพื่อทราบ')
+      );
+      expect(fyiForSelfLeave).toBeDefined();
+      expect(fyiForSelfLeave!.to).not.toContain('clevel.office1@dbcgroup.asia');
+      expect(fyiForSelfLeave!.to).toContain('clevel.office2@dbcgroup.asia');
+    });
   });
 });
