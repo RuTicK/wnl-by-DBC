@@ -3,10 +3,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  Activity,
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
-  Briefcase,
+  BookOpen,
   Building2,
   Calendar,
   CalendarPlus,
@@ -18,7 +19,8 @@ import {
   Command,
   Download,
   EyeOff,
-  Home,
+  FileText,
+  Filter,
   Inbox,
   LayoutDashboard,
   Lock,
@@ -30,7 +32,10 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   RotateCcw,
+  Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -51,68 +56,100 @@ import {
   StatusPulse,
 } from './components/TwentyFirstPrimitives';
 import {
-  DEMO_DEPT_SUMMARY,
+  DemoAnalyticsTab,
+  DemoManagementTab,
+} from './components/DemoManagementAndAnalytics';
+import {
+  DemoAttachmentModal,
+  DemoEmployeeModal,
+  DemoHolidayModal,
+  DemoLeaveRequestDrawer,
+  DemoLeaveReturnModal,
+  DemoPolicyModal,
+  DemoSystemSettingsModal,
+} from './components/DemoModals';
+import {
+  DEMO_DEPARTMENTS,
   DEMO_LEAVE_TYPE_META,
-  DEMO_MONTHLY_CHART,
-  DEMO_USERS,
+  DEMO_ROLE_META,
+  DEMO_USERS_BY_ROLE,
+  DemoAttendanceItem,
+  DemoHolidayItem,
   DemoLeaveItem,
   DemoLeaveType,
   DemoRole,
+  DemoUser,
+  INITIAL_DEMO_ATTENDANCE,
+  INITIAL_DEMO_EMPLOYEES,
+  INITIAL_DEMO_HOLIDAYS,
   INITIAL_DEMO_LEAVES,
 } from './mock-demo-data';
 
-type DemoSection = 'WORKSPACE' | 'CALENDAR' | 'APPROVALS' | 'ANALYTICS';
+type DemoTab = 'OFFICE' | 'CALENDAR' | 'APPROVALS' | 'DASHBOARD' | 'MANAGEMENT';
 type CheckInMode = 'office' | 'wfh' | 'offsite';
-type DurationOption = 'full' | 'half_morning' | 'half_afternoon' | 'hourly';
-type RangePreset = 'this_month' | 'this_quarter' | 'full_year';
+type ApprovalSubTab = 'ACTION_QUEUE' | 'MY_HISTORY' | 'ALL_HISTORY';
 
 const WEEKDAYS = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
 
-export default function TwentyFirstDemoPage() {
+export default function TwentyFirstFullParityDemoPage() {
   const [darkMode, setDarkMode] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeRole, setActiveRole] = useState<DemoRole>('employee');
-  const [activeSection, setActiveSection] = useState<DemoSection>('WORKSPACE');
-  const [commandOpen, setCommandOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<DemoTab>('OFFICE');
+  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Interactive demo state
+  // Core interactive mock state
+  const [employees, setEmployees] = useState<DemoUser[]>(INITIAL_DEMO_EMPLOYEES);
   const [leaves, setLeaves] = useState<DemoLeaveItem[]>(INITIAL_DEMO_LEAVES);
-  const [checkedInMode, setCheckedInMode] = useState<CheckInMode | null>(null);
-  const [checkInTime, setCheckInTime] = useState<string | null>(null);
+  const [attendance, setAttendance] = useState<DemoAttendanceItem[]>(INITIAL_DEMO_ATTENDANCE);
+  const [holidays, setHolidays] = useState<DemoHolidayItem[]>(INITIAL_DEMO_HOLIDAYS);
+
+  // Tab 1 (Check-in & Office) state
   const [selectedMode, setSelectedMode] = useState<CheckInMode>('office');
   const [meetLink, setMeetLink] = useState('https://meet.google.com/dbc-standup');
   const [offsitePlace, setOffsitePlace] = useState('บูธ QSNCC Hall 2');
   const [offsiteCompanions, setOffsiteCompanions] = useState('ปาล์มมี่, บอส');
+  const [officeNote, setOfficeNote] = useState('');
+  const [attendanceDate, setAttendanceDate] = useState('2026-12-18');
+  const [attendanceDeptFilter, setAttendanceDeptFilter] = useState('ALL');
 
-  // Calendar state (Dec 2026: Dec 1 is Tuesday -> offset 2)
+  // Tab 2 (Calendar) state
   const [selectedDay, setSelectedDay] = useState<number>(18);
+  const [calDeptFilter, setCalDeptFilter] = useState<string>('ALL');
+  const [calStatusFilter, setCalStatusFilter] = useState<'ACTIVE' | 'APPROVED_ONLY'>('ACTIVE');
 
-  // Analytics date range state
-  const [rangePreset, setRangePreset] = useState<RangePreset>('this_month');
+  // Tab 3 (Approvals) state
+  const [approvalSubTab, setApprovalSubTab] = useState<ApprovalSubTab>('ACTION_QUEUE');
+  const [approvalSearch, setApprovalSearch] = useState('');
+  const [approvalStatusFilter, setApprovalStatusFilter] = useState('ALL');
+  const [approvalDeptFilter, setApprovalDeptFilter] = useState('ALL');
+  const [actionComments, setActionComments] = useState<Record<string, string>>({});
 
-  // Slide-over Leave Request Drawer state
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [reqType, setReqType] = useState<DemoLeaveType>('vacation');
-  const [reqDuration, setReqDuration] = useState<DurationOption>('full');
-  const [reqHours, setReqHours] = useState<number>(3);
-  const [reqDay, setReqDay] = useState<number>(28);
-  const [reqReason, setReqReason] = useState('');
+  // Modals & Drawers
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [leaveDrawerOpen, setLeaveDrawerOpen] = useState(false);
+  const [leaveDrawerDay, setLeaveDrawerDay] = useState(28);
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [returnTargetLeave, setReturnTargetLeave] = useState<DemoLeaveItem | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<string | null>(null);
+  const [employeeModalOpen, setEmployeeModalOpen] = useState(false);
+  const [editingEmployee, setEditingEmployee] = useState<DemoUser | null>(null);
+  const [holidayModalOpen, setHolidayModalOpen] = useState(false);
+  const [systemSettingsOpen, setSystemSettingsOpen] = useState(false);
 
-  // Toast notification
+  // Toast
   const [toast, setToast] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-  };
+  const showToast = (msg: string) => setToast(msg);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3600);
+    const t = setTimeout(() => setToast(null), 3800);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Global Cmd+K / Ctrl+K shortcut for 21st.dev Command Palette
+  // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -120,96 +157,254 @@ export default function TwentyFirstDemoPage() {
         setCommandOpen((o) => !o);
       } else if (e.key === 'Escape') {
         setCommandOpen(false);
-        setDrawerOpen(false);
+        setLeaveDrawerOpen(false);
+        setPolicyOpen(false);
+        setReturnTargetLeave(null);
+        setPreviewAttachment(null);
+        setEmployeeModalOpen(false);
+        setHolidayModalOpen(false);
+        setSystemSettingsOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const currentUser = DEMO_USERS[activeRole];
+  const currentUser = DEMO_USERS_BY_ROLE[activeRole];
+  const isHrOrCLevelOrAdmin =
+    activeRole === 'hr' || activeRole === 'c_level' || activeRole === 'admin';
+  const isHrOrAdmin = activeRole === 'hr' || activeRole === 'admin';
 
-  // Role-scoped leaves (respecting department-only privacy for employee & manager!)
+  // Auto-switch off restricted tabs if role switches to employee/manager
+  useEffect(() => {
+    if (!isHrOrCLevelOrAdmin && (activeTab === 'DASHBOARD' || activeTab === 'MANAGEMENT')) {
+      setActiveTab('OFFICE');
+    }
+    setCalDeptFilter('ALL');
+  }, [activeRole, isHrOrCLevelOrAdmin, activeTab]);
+
+  // Scoped leaves per role (strict department privacy for employee & manager!)
   const visibleLeaves = useMemo(() => {
-    if (activeRole === 'hr') return leaves;
+    if (isHrOrCLevelOrAdmin) return leaves;
     return leaves.filter(
       (lv) => lv.department === currentUser.department || lv.userId === currentUser.id
     );
-  }, [leaves, activeRole, currentUser]);
+  }, [leaves, isHrOrCLevelOrAdmin, currentUser]);
 
-  const pendingActionCount = useMemo(() => {
+  // Can current user act on a leave or return request?
+  const canActOnLeave = (lv: DemoLeaveItem): boolean => {
+    if (lv.userId === currentUser.id && activeRole !== 'admin') return false;
+    if (lv.returnRequest && (lv.returnRequest.status === 'pending_manager' || lv.returnRequest.status === 'pending_hr')) {
+      if (activeRole === 'admin') return true;
+      if (lv.returnRequest.status === 'pending_manager') {
+        return activeRole === 'manager' && lv.department === currentUser.department;
+      }
+      if (lv.returnRequest.status === 'pending_hr') {
+        return activeRole === 'hr';
+      }
+    }
+    if (activeRole === 'admin') {
+      return (
+        lv.status === 'pending_manager' ||
+        lv.status === 'pending_c_level' ||
+        lv.status === 'pending_hr'
+      );
+    }
     if (activeRole === 'manager') {
-      return visibleLeaves.filter((l) => l.status === 'pending_manager').length;
+      return lv.status === 'pending_manager' && lv.department === currentUser.department;
+    }
+    if (activeRole === 'c_level') {
+      return (
+        lv.status === 'pending_c_level' ||
+        (lv.status === 'pending_manager' &&
+          (currentUser.managedDepartments || []).includes(lv.department))
+      );
     }
     if (activeRole === 'hr') {
-      return leaves.filter((l) => l.status === 'pending_hr').length;
+      return lv.status === 'pending_hr';
     }
-    return visibleLeaves.filter(
-      (l) =>
-        l.userId === currentUser.id &&
-        (l.status === 'pending_manager' || l.status === 'pending_hr')
-    ).length;
-  }, [visibleLeaves, leaves, activeRole, currentUser.id]);
+    return false;
+  };
 
-  // Live quota metrics
+  const pendingActionCount = useMemo(
+    () => visibleLeaves.filter((lv) => canActOnLeave(lv)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleLeaves, activeRole, currentUser]
+  );
+
+  // Today's own check-in record
+  const myTodayAttendance = useMemo(
+    () =>
+      attendance.find(
+        (a) => a.userId === currentUser.id && a.date === '2026-12-18'
+      ) || null,
+    [attendance, currentUser.id]
+  );
+
+  // Quota summary cards
   const quotaCards = useMemo(() => {
-    const types: DemoLeaveType[] = ['sick', 'personal', 'vacation', 'wfh'];
-    return types.map((t) => {
+    return (['sick', 'personal', 'vacation', 'wfh'] as DemoLeaveType[]).map((t) => {
       const meta = DEMO_LEAVE_TYPE_META[t];
-      const extraApproved = leaves
+      const extraUsed = leaves
         .filter(
           (l) =>
-            l.userId === DEMO_USERS.employee.id &&
+            l.userId === currentUser.id &&
             l.leaveType === t &&
             l.status === 'approved' &&
             !INITIAL_DEMO_LEAVES.some((orig) => orig.id === l.id)
         )
         .reduce((acc, l) => acc + l.totalDays, 0);
-      const used = Number((meta.used + extraApproved).toFixed(2));
-      const remaining = meta.quota > 0 ? Math.max(0, Number((meta.quota - used).toFixed(2))) : 0;
-      const pct = meta.quota > 0 ? Math.min(100, Math.round((used / meta.quota) * 100)) : 35;
-      return { type: t, meta, used, remaining, pct };
+      const pending = leaves
+        .filter(
+          (l) =>
+            l.userId === currentUser.id &&
+            l.leaveType === t &&
+            (l.status === 'pending_manager' ||
+              l.status === 'pending_c_level' ||
+              l.status === 'pending_hr')
+        )
+        .reduce((acc, l) => acc + l.totalDays, 0);
+      const used = Number((meta.used + extraUsed).toFixed(2));
+      const remaining =
+        meta.quota > 0 ? Math.max(0, Number((meta.quota - used).toFixed(2))) : 0;
+      const pct = meta.quota > 0 ? Math.min(100, Math.round((used / meta.quota) * 100)) : 30;
+      return { type: t, meta, used, pending, remaining, pct };
     });
-  }, [leaves]);
+  }, [leaves, currentUser.id]);
 
-  // Analytics multiplier by range preset
-  const rangeFactor = rangePreset === 'this_month' ? 1 : rangePreset === 'this_quarter' ? 2.6 : 5.4;
-  const rangeLabel =
-    rangePreset === 'this_month'
-      ? '1 ธ.ค. – 31 ธ.ค. 2026'
-      : rangePreset === 'this_quarter'
-        ? '1 ต.ค. – 31 ธ.ค. 2026'
-        : 'ประจำปี 2026';
+  // Handlers
+  const handleManualRefresh = () => {
+    setIsRefreshing(true);
+    setTimeout(() => {
+      setIsRefreshing(false);
+      showToast('รีเฟรชข้อมูลล่าสุดเรียบร้อยแล้ว (Auto-Refresh ทำงานทุก 30 วินาที)');
+    }, 550);
+  };
 
   const handleCheckIn = () => {
     const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
-    setCheckedInMode(selectedMode);
-    setCheckInTime(`${hh}:${mm} น.`);
-    const modeText =
-      selectedMode === 'office'
-        ? 'เข้าออฟฟิศ'
-        : selectedMode === 'wfh'
-          ? 'WFH (แจ้งแชทพร้อมลิงก์ Meet แล้ว)'
-          : `ออกนอกสถานที่: ${offsitePlace}${offsiteCompanions ? ` (ไปกับ ${offsiteCompanions})` : ''}`;
-    showToast(`เช็กอินสำเร็จเวลา ${hh}:${mm} น. — ${modeText}`);
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const note =
+      selectedMode === 'wfh'
+        ? meetLink.trim()
+        : selectedMode === 'offsite'
+          ? `${offsitePlace}${offsiteCompanions ? ` · ไปกับ: ${offsiteCompanions}` : ''}`
+          : officeNote.trim() || undefined;
+
+    const newRec: DemoAttendanceItem = {
+      id: `ATT-${Date.now()}`,
+      userId: currentUser.id,
+      userName: currentUser.name,
+      department: currentUser.department,
+      date: '2026-12-18',
+      checkInTime: hhmm,
+      workLocation: selectedMode,
+      note,
+    };
+
+    setAttendance((prev) => [
+      newRec,
+      ...prev.filter((a) => !(a.userId === currentUser.id && a.date === '2026-12-18')),
+    ]);
+    showToast(
+      `Check-in สำเร็จเวลา ${hhmm} น. (${
+        selectedMode === 'office'
+          ? 'เข้าออฟฟิศ'
+          : selectedMode === 'wfh'
+            ? 'WFH — แจ้งแชท 1 พร้อมลิงก์ Meet แล้ว'
+            : `ออกนอกสถานที่: ${offsitePlace}`
+      })`
+    );
   };
 
   const handleCheckOut = () => {
-    setCheckedInMode(null);
-    setCheckInTime(null);
-    showToast('บันทึกเวลา Check-out เลิกงานเรียบร้อยแล้ว');
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setAttendance((prev) =>
+      prev.map((a) =>
+        a.userId === currentUser.id && a.date === '2026-12-18'
+          ? { ...a, checkOutTime: hhmm }
+          : a
+      )
+    );
+    showToast(`บันทึก Check-out เวลา ${hhmm} น. เรียบร้อยแล้ว`);
+  };
+
+  const handleSubmitNewLeave = (data: {
+    leaveType: DemoLeaveType;
+    durationType: 'full' | 'half_morning' | 'half_afternoon' | 'hourly';
+    hours: number;
+    startDate: string;
+    endDate: string;
+    reason: string;
+    attachmentName?: string;
+  }) => {
+    const totalDays =
+      data.durationType === 'full'
+        ? 1
+        : data.durationType === 'hourly'
+          ? Number((data.hours / 8).toFixed(3))
+          : 0.5;
+    const durationLabel =
+      data.durationType === 'full'
+        ? 'เต็มวัน'
+        : data.durationType === 'half_morning'
+          ? 'ครึ่งวันเช้า'
+          : data.durationType === 'half_afternoon'
+            ? 'ครึ่งวันบ่าย'
+            : `รายชั่วโมง (${data.hours} ชม.)`;
+    const hoursLabel =
+      data.durationType === 'full'
+        ? '1 วัน'
+        : data.durationType === 'hourly'
+          ? `${data.hours} ชั่วโมง`
+          : '4 ชั่วโมง';
+    const dayNum = Number(data.startDate.slice(8, 10)) || 28;
+    const initStatus =
+      activeRole === 'employee'
+        ? 'pending_manager'
+        : activeRole === 'manager' || activeRole === 'hr'
+          ? 'pending_c_level'
+          : 'pending_hr';
+    const waitingFor =
+      initStatus === 'pending_manager'
+        ? 'กิตติพงศ์ วรโชติ (หัวหน้าฝ่าย IT)'
+        : initStatus === 'pending_c_level'
+          ? 'ดร.อนันต์ วิสัยทัศน์ไกล (C-Level)'
+          : 'ศิริพร บริหารงาน (HR)';
+
+    const item: DemoLeaveItem = {
+      id: `LV-${selectedYear}-${Math.floor(110 + Math.random() * 880)}`,
+      userId: currentUser.id,
+      userName: currentUser.name,
+      department: currentUser.department,
+      leaveType: data.leaveType,
+      durationType: data.durationType,
+      durationLabel,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      dateLabel: `${dayNum} ธ.ค. ${selectedYear}`,
+      dayOfMonth: dayNum,
+      totalDays,
+      hoursLabel,
+      reason: data.reason,
+      attachmentName: data.attachmentName,
+      status: initStatus,
+      waitingFor,
+    };
+    setLeaves((prev) => [item, ...prev]);
+    setLeaveDrawerOpen(false);
+    showToast(
+      `ยื่นใบ${DEMO_LEAVE_TYPE_META[data.leaveType].label} (${hoursLabel}) สำเร็จ — ส่ง Email แจ้ง ${waitingFor} แล้ว`
+    );
   };
 
   const handleApproveLeave = (id: string) => {
     setLeaves((prev) =>
       prev.map((lv) => {
         if (lv.id !== id) return lv;
-        if (lv.status === 'pending_manager') {
-          showToast(
-            `อนุมัติขั้นที่ 1 แล้ว (#${lv.id}) — ส่ง Email แจ้ง HR ดำเนินการขั้นที่ 2`
-          );
+        if (lv.status === 'pending_manager' || lv.status === 'pending_c_level') {
+          showToast(`อนุมัติขั้นที่ 1 แล้ว (#${lv.id}) — ส่ง Email แจ้ง HR อนุมัติขั้นที่ 2`);
           return {
             ...lv,
             status: 'pending_hr',
@@ -218,10 +413,10 @@ export default function TwentyFirstDemoPage() {
           };
         }
         if (lv.status === 'pending_hr') {
-          const notifyOfficeCLevel = lv.leaveType !== 'wfh';
+          const notifyCLevelOffice = lv.leaveType !== 'wfh';
           showToast(
-            `อนุมัติสมบูรณ์ (#${lv.id}) — ส่งแชท 1 + Email แจ้งพนักงาน${
-              notifyOfficeCLevel ? ' + แจ้ง C-Level ฝ่ายสำนักงานแล้ว' : ''
+            `อนุมัติสมบูรณ์ (#${lv.id}) — แจ้งแชท 1 + Email ผู้ลา${
+              notifyCLevelOffice ? ' + แจ้ง C-Level ฝ่ายสำนักงานแล้ว' : ''
             }`
           );
           return {
@@ -229,7 +424,7 @@ export default function TwentyFirstDemoPage() {
             status: 'approved',
             step2By: currentUser.name,
             waitingFor: 'อนุมัติครบแล้ว',
-            officeCLevelNotified: notifyOfficeCLevel,
+            officeCLevelNotified: notifyCLevelOffice,
           };
         }
         return lv;
@@ -238,170 +433,303 @@ export default function TwentyFirstDemoPage() {
   };
 
   const handleRejectLeave = (id: string) => {
+    const reason = (actionComments[id] || '').trim() || 'ไม่อนุมัติคำขอ';
     setLeaves((prev) =>
       prev.map((lv) =>
-        lv.id === id
-          ? { ...lv, status: 'rejected', waitingFor: 'ไม่อนุมัติ' }
+        lv.id === id ? { ...lv, status: 'rejected', waitingFor: `ไม่อนุมัติ (${reason})` } : lv
+      )
+    );
+    showToast(`ไม่อนุมัติใบลา #${id} — คืนโควต้าและส่ง Email แจ้งพนักงานแล้ว`);
+  };
+
+  const handleCancelOwnLeave = (id: string) => {
+    setLeaves((prev) =>
+      prev.map((lv) =>
+        lv.id === id ? { ...lv, status: 'cancelled', waitingFor: 'ยกเลิกโดยผู้ยื่น' } : lv
+      )
+    );
+    showToast(`ยกเลิกใบลา #${id} เรียบร้อยแล้ว — คืนโควต้าที่กันไว้ทันที`);
+  };
+
+  const handleRequestReturn = (leaveId: string, returnDays: number, reason: string) => {
+    setLeaves((prev) =>
+      prev.map((lv) =>
+        lv.id === leaveId
+          ? {
+              ...lv,
+              returnRequest: {
+                status: 'pending_manager',
+                returnDays,
+                reason,
+              },
+            }
           : lv
       )
     );
-    showToast(`ไม่อนุมัติใบลา #${id} — คืนโควต้าที่กันไว้และส่ง Email แจ้งพนักงานแล้ว`);
+    showToast(`ส่งคำขอคืนวันลา #${leaveId} (${returnDays === 0.5 ? '4 ชั่วโมง' : `${returnDays} วัน`}) แล้ว — รอหัวหน้าฝ่ายอนุมัติ`);
   };
 
-  const handleSubmitNewLeave = (e: React.FormEvent) => {
-    e.preventDefault();
-    const totalDays =
-      reqDuration === 'full'
-        ? 1
-        : reqDuration === 'hourly'
-          ? Number((reqHours / 8).toFixed(3))
-          : 0.5;
-    const durationLabel =
-      reqDuration === 'full'
-        ? 'เต็มวัน'
-        : reqDuration === 'half_morning'
-          ? 'ครึ่งวันเช้า'
-          : reqDuration === 'half_afternoon'
-            ? 'ครึ่งวันบ่าย'
-            : `รายชั่วโมง (${reqHours} ชม.)`;
-    const hoursLabel =
-      reqDuration === 'full'
-        ? '1 วัน'
-        : reqDuration === 'hourly'
-          ? `${reqHours} ชั่วโมง`
-          : '4 ชั่วโมง';
-
-    const newItem: DemoLeaveItem = {
-      id: `LV-2026-${Math.floor(110 + Math.random() * 880)}`,
-      userId: currentUser.id,
-      userName: currentUser.name,
-      department: currentUser.department,
-      leaveType: reqType,
-      durationLabel,
-      dateLabel: `${reqDay} ธ.ค. 2026`,
-      dayOfMonth: reqDay,
-      totalDays,
-      hoursLabel,
-      reason: reqReason.trim() || 'ยื่นใบลาทดสอบจากหน้า 21st.dev Demo',
-      status: activeRole === 'employee' ? 'pending_manager' : 'pending_hr',
-      waitingFor:
-        activeRole === 'employee'
-          ? 'กิตติพงศ์ วรโชติ (หัวหน้าฝ่าย IT)'
-          : 'ศิริพร บริหารงาน (HR)',
-    };
-
-    setLeaves((prev) => [newItem, ...prev]);
-    setDrawerOpen(false);
-    setReqReason('');
-    showToast(
-      `ยื่นใบ${DEMO_LEAVE_TYPE_META[reqType].label} (${hoursLabel}) สำเร็จ — ส่ง Email แจ้งผู้อนุมัติแล้ว`
+  const handleProcessReturn = (leaveId: string, approve: boolean) => {
+    setLeaves((prev) =>
+      prev.map((lv) => {
+        if (lv.id !== leaveId || !lv.returnRequest) return lv;
+        if (!approve) {
+          showToast(`ปฏิเสธคำขอคืนวันลา #${leaveId} แล้ว`);
+          return { ...lv, returnRequest: { ...lv.returnRequest, status: 'rejected' } };
+        }
+        if (lv.returnRequest.status === 'pending_manager') {
+          showToast(`อนุมัติคืนวันลาขั้นที่ 1 แล้ว (#${leaveId}) — ส่งต่อ HR`);
+          return { ...lv, returnRequest: { ...lv.returnRequest, status: 'pending_hr' } };
+        }
+        const remainingDays = Math.max(0, Number((lv.totalDays - lv.returnRequest.returnDays).toFixed(2)));
+        showToast(`HR อนุมัติคืนวันลาสมบูรณ์ (#${leaveId}) — คืนโควต้ากลับให้พนักงานแล้ว`);
+        return {
+          ...lv,
+          totalDays: remainingDays,
+          hoursLabel: remainingDays === 0.5 ? '4 ชั่วโมง' : `${remainingDays} วัน`,
+          status: remainingDays === 0 ? 'cancelled' : lv.status,
+          returnRequest: { ...lv.returnRequest, status: 'approved' },
+        };
+      })
     );
   };
 
+  // Calendar computed cells
+  const calendarLeaves = useMemo(() => {
+    return visibleLeaves.filter((lv) => {
+      if (lv.status === 'rejected' || lv.status === 'cancelled') return false;
+      if (calStatusFilter === 'APPROVED_ONLY' && lv.status !== 'approved') return false;
+      if (isHrOrCLevelOrAdmin && calDeptFilter !== 'ALL' && lv.department !== calDeptFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [visibleLeaves, calStatusFilter, calDeptFilter, isHrOrCLevelOrAdmin]);
+
+  const decCells = useMemo(() => {
+    const cells: Array<{
+      day: number | null;
+      isWeekend: boolean;
+      holiday?: DemoHolidayItem;
+      dayLeaves: DemoLeaveItem[];
+    }> = [
+      { day: null, isWeekend: false, dayLeaves: [] },
+      { day: null, isWeekend: false, dayLeaves: [] },
+    ];
+    for (let d = 1; d <= 31; d++) {
+      const dow = (d + 1) % 7;
+      const holiday = holidays.find((h) => h.dayOfMonth === d);
+      cells.push({
+        day: d,
+        isWeekend: dow === 0 || dow === 6,
+        holiday,
+        dayLeaves:
+          dow === 0 || dow === 6 || holiday
+            ? []
+            : calendarLeaves.filter((lv) => lv.dayOfMonth === d),
+      });
+    }
+    return cells;
+  }, [calendarLeaves, holidays]);
+
+  const selectedDayHoliday = holidays.find((h) => h.dayOfMonth === selectedDay);
+  const selectedDayLeaves = calendarLeaves.filter((lv) => lv.dayOfMonth === selectedDay);
+
+  // Approvals filtered list
+  const approvalList = useMemo(() => {
+    const q = approvalSearch.trim().toLowerCase();
+    return visibleLeaves.filter((lv) => {
+      if (approvalSubTab === 'ACTION_QUEUE' && !canActOnLeave(lv)) return false;
+      if (approvalSubTab === 'MY_HISTORY' && lv.userId !== currentUser.id) return false;
+      if (approvalStatusFilter !== 'ALL') {
+        if (approvalStatusFilter === 'PENDING') {
+          if (
+            lv.status !== 'pending_manager' &&
+            lv.status !== 'pending_c_level' &&
+            lv.status !== 'pending_hr'
+          ) {
+            return false;
+          }
+        } else if (lv.status !== approvalStatusFilter) {
+          return false;
+        }
+      }
+      if (isHrOrCLevelOrAdmin && approvalDeptFilter !== 'ALL' && lv.department !== approvalDeptFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        lv.userName.toLowerCase().includes(q) ||
+        lv.id.toLowerCase().includes(q) ||
+        lv.reason.toLowerCase().includes(q)
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    visibleLeaves,
+    approvalSubTab,
+    approvalStatusFilter,
+    approvalDeptFilter,
+    approvalSearch,
+    activeRole,
+    currentUser,
+  ]);
+
+  // HR/Admin Daily Attendance Board filtering
+  const filteredAttendance = useMemo(() => {
+    return attendance.filter((a) => {
+      if (attendanceDeptFilter !== 'ALL' && a.department !== attendanceDeptFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [attendance, attendanceDeptFilter]);
+
+  const checkedInIds = new Set(attendance.map((a) => a.userId));
+  const onLeaveTodayIds = new Set(
+    leaves
+      .filter((l) => l.status === 'approved' && l.dayOfMonth === 18)
+      .map((l) => l.userId)
+  );
+  const notCheckedInUsers = employees.filter(
+    (u) =>
+      !checkedInIds.has(u.id) &&
+      !onLeaveTodayIds.has(u.id) &&
+      (attendanceDeptFilter === 'ALL' || u.department === attendanceDeptFilter)
+  );
+
+  // Navigation items (all 5 real tabs!)
+  const navItems: Array<{
+    id: DemoTab;
+    label: string;
+    short: string;
+    icon: React.ReactNode;
+    badge?: number;
+    restricted?: boolean;
+  }> = [
+    {
+      id: 'OFFICE',
+      label: 'เช็กอิน & ออฟฟิศ',
+      short: 'เช็กอิน',
+      icon: <LayoutDashboard className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'CALENDAR',
+      label: 'ปฏิทินวันลา',
+      short: 'ปฏิทิน',
+      icon: <Calendar className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'APPROVALS',
+      label: 'อนุมัติ & ประวัติ',
+      short: 'อนุมัติ',
+      icon: <Inbox className="h-4 w-4 shrink-0" />,
+      badge: pendingActionCount,
+    },
+    ...(isHrOrCLevelOrAdmin
+      ? [
+          {
+            id: 'DASHBOARD' as DemoTab,
+            label: 'แดชบอร์ดสถิติ',
+            short: 'สถิติ',
+            icon: <BarChart3 className="h-4 w-4 shrink-0" />,
+          },
+          {
+            id: 'MANAGEMENT' as DemoTab,
+            label: 'จัดการพนักงาน & วันหยุด',
+            short: 'จัดการ',
+            icon: <Users className="h-4 w-4 shrink-0" />,
+          },
+        ]
+      : []),
+  ];
+
+  // Command palette actions
   const commandActions: CommandActionItem[] = [
     {
       id: 'new-leave',
-      label: 'ยื่นใบลาใหม่',
+      label: 'ยื่นใบลา / WFH ใหม่',
       hint: 'เปิดฟอร์มยื่นลาป่วย ลากิจ พักร้อน หรือ WFH',
       group: 'Action',
       icon: <CalendarPlus className="h-3.5 w-3.5" />,
-      onSelect: () => setDrawerOpen(true),
+      onSelect: () => setLeaveDrawerOpen(true),
     },
     {
-      id: 'go-workspace',
-      label: 'ไปที่หน้า Workspace (ภาพรวม)',
-      hint: 'เช็กอินรายวัน โควต้า และสถานะใบลา',
+      id: 'policy',
+      label: 'ดูเงื่อนไขและระเบียบการลางาน',
+      hint: 'โควต้ามาตรฐาน สายการอนุมัติ และ PDPA',
+      group: 'Info',
+      icon: <BookOpen className="h-3.5 w-3.5" />,
+      onSelect: () => setPolicyOpen(true),
+    },
+    {
+      id: 'refresh',
+      label: 'รีเฟรชข้อมูลล่าสุด',
+      hint: 'ซิงค์ข้อมูลจาก Google Sheets ทันที',
+      group: 'System',
+      icon: <RefreshCw className="h-3.5 w-3.5" />,
+      onSelect: handleManualRefresh,
+    },
+    {
+      id: 'go-office',
+      label: 'ไปที่หน้า เช็กอิน & ออฟฟิศ',
+      hint: 'Check-in / Check-out และโควต้าวันลา',
       group: 'Navigate',
-      icon: <Home className="h-3.5 w-3.5" />,
-      onSelect: () => setActiveSection('WORKSPACE'),
+      icon: <LayoutDashboard className="h-3.5 w-3.5" />,
+      onSelect: () => setActiveTab('OFFICE'),
     },
     {
-      id: 'go-calendar',
-      label: 'ไปที่ปฏิทินวันลาของทีม',
-      hint: 'ดูวันลาแบบแยกสิทธิ์ตามฝ่าย',
+      id: 'go-cal',
+      label: 'ไปที่หน้า ปฏิทินวันลา',
+      hint: 'ดูตารางวันลาและวันหยุดบริษัท',
       group: 'Navigate',
       icon: <Calendar className="h-3.5 w-3.5" />,
-      onSelect: () => setActiveSection('CALENDAR'),
+      onSelect: () => setActiveTab('CALENDAR'),
     },
     {
       id: 'go-approvals',
-      label: 'ไปที่คิวอนุมัติ & ประวัติการลา',
-      hint: 'พิจารณาใบลาและดูสายการอนุมัติ',
+      label: 'ไปที่หน้า อนุมัติ & ประวัติ',
+      hint: 'คิวอนุมัติ ยกเลิกใบลา และขอคืนวันลา',
       group: 'Navigate',
       icon: <Inbox className="h-3.5 w-3.5" />,
-      onSelect: () => setActiveSection('APPROVALS'),
+      onSelect: () => setActiveTab('APPROVALS'),
     },
     {
-      id: 'go-analytics',
-      label: 'ไปที่แดชบอร์ดสถิติ & Export',
-      hint: 'เลือกช่วงวันที่และส่งออกรายงาน',
-      group: 'Navigate',
+      id: 'go-dashboard',
+      label: 'ไปที่หน้า แดชบอร์ดสถิติ & Export',
+      hint: 'สลับเป็น HR เพื่อดูกราฟเลือกช่วงวันและ Export CSV',
+      group: 'HR/Admin',
       icon: <BarChart3 className="h-3.5 w-3.5" />,
       onSelect: () => {
-        setActiveRole('hr');
-        setActiveSection('ANALYTICS');
+        if (!isHrOrCLevelOrAdmin) setActiveRole('hr');
+        setActiveTab('DASHBOARD');
       },
     },
     {
-      id: 'toggle-theme',
+      id: 'go-mgmt',
+      label: 'ไปที่หน้า จัดการพนักงาน & วันหยุด',
+      hint: 'เพิ่ม/แก้ไขพนักงาน จัดการวันหยุด และตั้งค่าระบบ',
+      group: 'HR/Admin',
+      icon: <Users className="h-3.5 w-3.5" />,
+      onSelect: () => {
+        if (!isHrOrCLevelOrAdmin) setActiveRole('admin');
+        setActiveTab('MANAGEMENT');
+      },
+    },
+    {
+      id: 'toggle-dark',
       label: darkMode ? 'สลับเป็น Light Mode' : 'สลับเป็น Dark Mode',
-      hint: 'ทดลองธีมสว่าง/มืดสไตล์ 21st.dev',
+      hint: 'เปลี่ยนธีมสีสว่าง / มืด',
       group: 'Theme',
       icon: darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />,
       onSelect: () => setDarkMode((d) => !d),
     },
   ];
 
-  // December 2026 calendar cells (31 days, starts Tuesday = offset 2)
-  const decCells = useMemo(() => {
-    const cells: Array<{ day: number | null; isWeekend: boolean; dayLeaves: DemoLeaveItem[] }> = [
-      { day: null, isWeekend: false, dayLeaves: [] },
-      { day: null, isWeekend: false, dayLeaves: [] },
-    ];
-    for (let d = 1; d <= 31; d++) {
-      const dow = (d + 1) % 7; // Dec 1 2026 is Tue (2)
-      cells.push({
-        day: d,
-        isWeekend: dow === 0 || dow === 6,
-        dayLeaves: visibleLeaves.filter(
-          (lv) => lv.status !== 'rejected' && lv.dayOfMonth === d
-        ),
-      });
-    }
-    return cells;
-  }, [visibleLeaves]);
-
-  const selectedDayLeaves = useMemo(
-    () =>
-      visibleLeaves.filter(
-        (lv) => lv.status !== 'rejected' && lv.dayOfMonth === selectedDay
-      ),
-    [visibleLeaves, selectedDay]
-  );
-
-  const navItems: Array<{
-    id: DemoSection;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-  }> = [
-    { id: 'WORKSPACE', label: 'ภาพรวม & เช็กอิน', icon: <LayoutDashboard className="h-4 w-4 shrink-0" /> },
-    { id: 'CALENDAR', label: 'ปฏิทินทีม', icon: <Calendar className="h-4 w-4 shrink-0" /> },
-    {
-      id: 'APPROVALS',
-      label: 'คำขอ & อนุมัติ',
-      icon: <Inbox className="h-4 w-4 shrink-0" />,
-      badge: pendingActionCount,
-    },
-    { id: 'ANALYTICS', label: 'สถิติ & Export', icon: <BarChart3 className="h-4 w-4 shrink-0" /> },
-  ];
-
   return (
     <div
       className={`min-h-screen transition-colors duration-300 ${
-        darkMode
-          ? 'bg-[#09090B] text-zinc-100'
-          : 'bg-[#FAFAFB] text-zinc-900'
+        darkMode ? 'bg-[#09090B] text-zinc-100' : 'bg-[#FAFAFB] text-zinc-900'
       }`}
     >
       {/* Subtle 21st.dev Ambient Mesh Background */}
@@ -415,7 +743,7 @@ export default function TwentyFirstDemoPage() {
       />
 
       <div className="relative z-10 flex min-h-screen">
-        {/* Desktop Collapsible Sidebar (21st.dev Shell Pattern) */}
+        {/* Desktop Collapsible Sidebar (21st.dev Shell) */}
         <aside
           className={`hidden lg:flex flex-col border-r transition-all duration-300 sticky top-0 h-screen shrink-0 ${
             sidebarCollapsed ? 'w-[76px]' : 'w-64'
@@ -425,7 +753,6 @@ export default function TwentyFirstDemoPage() {
               : 'bg-white/85 border-zinc-200/80 backdrop-blur-md'
           }`}
         >
-          {/* Brand Row */}
           <div
             className={`flex items-center justify-between h-16 px-4 border-b ${
               darkMode ? 'border-zinc-800/80' : 'border-zinc-100'
@@ -438,10 +765,10 @@ export default function TwentyFirstDemoPage() {
               {!sidebarCollapsed && (
                 <div className="min-w-0">
                   <div className="text-sm font-bold tracking-tight truncate">
-                    วัน-นี้-ลา <span className="text-blue-500">v2</span>
+                    วัน-นี้-ลา <span className="text-blue-500">by DBC</span>
                   </div>
                   <div className="text-[10px] font-medium text-zinc-400 truncate">
-                    21st.dev Design Mockup
+                    21st.dev Full-Parity Demo
                   </div>
                 </div>
               )}
@@ -454,7 +781,7 @@ export default function TwentyFirstDemoPage() {
                   ? 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
                   : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700'
               }`}
-              title={sidebarCollapsed ? 'ขยายแถบด้านข้าง' : 'ย่อแถบด้านข้าง'}
+              title={sidebarCollapsed ? 'ขยายแถบเมนู' : 'ย่อแถบเมนู'}
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -464,20 +791,19 @@ export default function TwentyFirstDemoPage() {
             </button>
           </div>
 
-          {/* Navigation Links */}
-          <nav className="flex-1 p-3 space-y-1">
+          <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
             {!sidebarCollapsed && (
               <div className="px-2.5 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                Workspace
+                เมนูหลัก ({navItems.length})
               </div>
             )}
             {navItems.map((item) => {
-              const active = activeSection === item.id;
+              const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveSection(item.id)}
+                  onClick={() => setActiveTab(item.id)}
                   className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all cursor-pointer ${
                     active
                       ? darkMode
@@ -509,11 +835,45 @@ export default function TwentyFirstDemoPage() {
                 </button>
               );
             })}
+
+            {!sidebarCollapsed && (
+              <div className="pt-4 space-y-1">
+                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  เครื่องมือด่วน
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPolicyOpen(true)}
+                  className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold cursor-pointer ${
+                    darkMode
+                      ? 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                      : 'text-zinc-600 hover:bg-zinc-100/80 hover:text-zinc-900'
+                  }`}
+                >
+                  <BookOpen className="h-4 w-4 shrink-0" />
+                  <span>เงื่อนไข &amp; ระเบียบการลา</span>
+                </button>
+                {activeRole === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setSystemSettingsOpen(true)}
+                    className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold cursor-pointer ${
+                      darkMode
+                        ? 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                        : 'text-zinc-600 hover:bg-zinc-100/80 hover:text-zinc-900'
+                    }`}
+                  >
+                    <Settings className="h-4 w-4 shrink-0" />
+                    <span>ตั้งค่าการเชื่อมต่อระบบ</span>
+                  </button>
+                )}
+              </div>
+            )}
           </nav>
 
-          {/* Bottom User Profile & Back Link */}
+          {/* User Profile & Logout & Back */}
           <div
-            className={`p-3 border-t space-y-2.5 ${
+            className={`p-3 border-t space-y-2 ${
               darkMode ? 'border-zinc-800/80' : 'border-zinc-100'
             }`}
           >
@@ -531,14 +891,20 @@ export default function TwentyFirstDemoPage() {
                   >
                     {currentUser.initials}
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">
-                      {currentUser.name}
-                    </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold truncate">{currentUser.name}</div>
                     <div className="text-[10px] text-zinc-400 truncate">
-                      {currentUser.roleLabel} · ฝ่าย {currentUser.department}
+                      {currentUser.roleLabel} · {currentUser.department}
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => showToast('ออกจากระบบเรียบร้อย (โหมดทดสอบ Demo)')}
+                    className="rounded-lg p-1.5 text-zinc-400 hover:text-rose-500 cursor-pointer"
+                    title="ออกจากระบบ"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
             )}
@@ -557,45 +923,154 @@ export default function TwentyFirstDemoPage() {
           </div>
         </aside>
 
-        {/* Main Content Column */}
-        <div className="flex-1 flex flex-col min-w-0">
-          {/* Top Glass Header */}
+        {/* Main Column */}
+        <div className="flex-1 flex flex-col min-w-0 pb-20 lg:pb-0">
+          {/* Top Glass Header with EVERY Main App Control */}
           <header
-            className={`sticky top-0 z-30 h-16 border-b backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3 ${
+            className={`sticky top-0 z-30 border-b backdrop-blur-md ${
               darkMode
-                ? 'bg-zinc-950/75 border-zinc-800/80'
-                : 'bg-white/75 border-zinc-200/75'
+                ? 'bg-zinc-950/80 border-zinc-800/80'
+                : 'bg-white/80 border-zinc-200/75'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden rounded-lg p-2 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                aria-label="เปิดเมนู"
-              >
-                <Menu className="h-5 w-5" />
-              </button>
+            <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-2">
+              {/* Left: Mobile Menu + Quota Quick Pills */}
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="lg:hidden rounded-lg p-2 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  aria-label="เปิดเมนู"
+                >
+                  <Menu className="h-5 w-5" />
+                </button>
 
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                  darkMode
-                    ? 'bg-blue-500/10 border-blue-500/30 text-blue-300'
-                    : 'bg-blue-50 border-blue-200/80 text-blue-700'
-                }`}
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>21st.dev Redesign Demo</span>
-              </span>
+                {/* Live Quota Pills (matching main navbar!) */}
+                <div className="hidden md:flex items-center gap-1.5">
+                  {quotaCards.slice(0, 3).map(({ type, meta, remaining }) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => setPolicyOpen(true)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition cursor-pointer ${
+                        darkMode
+                          ? 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
+                          : 'bg-zinc-50 border-zinc-200/80 hover:border-zinc-300'
+                      }`}
+                      title={`โควต้า${meta.label}คงเหลือ ${remaining}/${meta.quota} วัน`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+                      <span className="text-zinc-400">{meta.short}</span>
+                      <span>
+                        {remaining}/{meta.quota}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-              <div className="hidden md:flex items-center gap-2 pl-1">
-                <StatusPulse color="emerald" label="ข้อมูลจำลอง (แยกจากระบบหลัก)" />
+              {/* Right: Year + Policy + Refresh + ⌘K + Dark Mode + CTA + Logout */}
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <select
+                  value={selectedYear}
+                  onChange={(e) => {
+                    setSelectedYear(Number(e.target.value));
+                    showToast(`สลับดูข้อมูลประจำปี ${e.target.value}`);
+                  }}
+                  aria-label="เลือกปี"
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold tabular-nums cursor-pointer ${
+                    darkMode
+                      ? 'bg-zinc-900 border-zinc-800 text-zinc-200'
+                      : 'bg-white border-zinc-200/90 text-zinc-700'
+                  }`}
+                >
+                  <option value={2025}>ปี 2025</option>
+                  <option value={2026}>ปี 2026</option>
+                  <option value={2027}>ปี 2027</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setPolicyOpen(true)}
+                  className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    darkMode
+                      ? 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      : 'bg-white border-zinc-200/90 text-zinc-600 hover:bg-zinc-50'
+                  }`}
+                  title="ดูเงื่อนไขการลา"
+                >
+                  <BookOpen className="h-3.5 w-3.5 text-blue-500" />
+                  <span className="hidden xl:inline">เงื่อนไข</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  className={`rounded-xl border p-2 transition cursor-pointer ${
+                    darkMode
+                      ? 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      : 'bg-white border-zinc-200/90 text-zinc-600 hover:bg-zinc-50'
+                  }`}
+                  title="รีเฟรชข้อมูล"
+                  aria-label="รีเฟรชข้อมูล"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${isRefreshing ? 'animate-spin text-blue-500' : ''}`}
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCommandOpen(true)}
+                  className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    darkMode
+                      ? 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      : 'bg-zinc-50 border-zinc-200/90 text-zinc-500 hover:text-zinc-800'
+                  }`}
+                  title="เปิด Command Palette (Ctrl+K)"
+                >
+                  <Command className="h-3.5 w-3.5" />
+                  <kbd className="text-[10px] font-mono">⌘K</kbd>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDarkMode((d) => !d)}
+                  className={`rounded-xl border p-2 transition cursor-pointer ${
+                    darkMode
+                      ? 'bg-zinc-900 border-zinc-800 text-amber-300 hover:bg-zinc-800'
+                      : 'bg-white border-zinc-200/90 text-zinc-600 hover:bg-zinc-50'
+                  }`}
+                  title="สลับ Light / Dark Mode"
+                >
+                  {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+
+                <ShimmerButton
+                  onClick={() => {
+                    setLeaveDrawerDay(selectedDay);
+                    setLeaveDrawerOpen(true);
+                  }}
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                  <span>+ ยื่นใบลา</span>
+                </ShimmerButton>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              {/* Role Preview Switcher */}
-              <div className="hidden xl:block">
+            {/* Demo Role Switcher Strip (All 5 Real Roles) */}
+            <div
+              className={`border-t px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                darkMode
+                  ? 'bg-zinc-900/50 border-zinc-800/80'
+                  : 'bg-zinc-50/70 border-zinc-100'
+              }`}
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-500">
+                  <Sparkles className="h-3 w-3" />
+                  สลับมุมมองทดสอบ (Demo):
+                </span>
                 <SlidingTabs<DemoRole>
                   darkMode={darkMode}
                   value={activeRole}
@@ -603,109 +1078,33 @@ export default function TwentyFirstDemoPage() {
                   items={[
                     { id: 'employee', label: 'พนักงานทั่วไป' },
                     { id: 'manager', label: 'หัวหน้าฝ่าย IT' },
-                    { id: 'hr', label: 'HR / Admin' },
+                    { id: 'hr', label: 'HR' },
+                    { id: 'c_level', label: 'C-Level' },
+                    { id: 'admin', label: 'Admin' },
                   ]}
                 />
               </div>
-
-              {/* Cmd+K Search Trigger */}
-              <button
-                type="button"
-                onClick={() => setCommandOpen(true)}
-                className={`hidden sm:inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  darkMode
-                    ? 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                    : 'bg-zinc-50/90 border-zinc-200/90 text-zinc-500 hover:border-zinc-300 hover:text-zinc-800'
-                }`}
-              >
-                <Command className="h-3.5 w-3.5" />
-                <span>ค้นหาคำสั่ง...</span>
-                <kbd
-                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-mono font-semibold ${
-                    darkMode ? 'bg-zinc-800 text-zinc-400' : 'bg-white border border-zinc-200 text-zinc-400'
-                  }`}
-                >
-                  ⌘K
-                </kbd>
-              </button>
-
-              {/* Light / Dark Mode Switch */}
-              <button
-                type="button"
-                onClick={() => setDarkMode((d) => !d)}
-                className={`rounded-xl border p-2 transition cursor-pointer ${
-                  darkMode
-                    ? 'bg-zinc-900 border-zinc-800 text-amber-300 hover:bg-zinc-800'
-                    : 'bg-white border-zinc-200/90 text-zinc-600 hover:bg-zinc-100'
-                }`}
-                title="สลับ Light / Dark Mode"
-                aria-label="สลับธีมสว่างและมืด"
-              >
-                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
-
-              {/* Shimmer CTA */}
-              <ShimmerButton onClick={() => setDrawerOpen(true)}>
-                <CalendarPlus className="h-3.5 w-3.5" />
-                <span>ยื่นใบลา</span>
-              </ShimmerButton>
+              <div className="hidden xl:flex items-center gap-2">
+                <StatusPulse color="emerald" label="แยกจากระบบหลัก 100% · ปุ่มและฟังก์ชันครบทุกตัว" />
+              </div>
             </div>
           </header>
 
-          {/* Mobile Role Switcher & Section Bar */}
-          <div className="xl:hidden px-4 pt-3 flex flex-wrap items-center justify-between gap-2">
-            <SlidingTabs<DemoRole>
-              darkMode={darkMode}
-              value={activeRole}
-              onChange={setActiveRole}
-              items={[
-                { id: 'employee', label: 'พนักงาน' },
-                { id: 'manager', label: 'หัวหน้าฝ่าย' },
-                { id: 'hr', label: 'HR/Admin' },
-              ]}
-            />
-          </div>
-
           {/* Main Stage */}
           <main className="flex-1 p-4 sm:p-6 max-w-[1380px] w-full mx-auto space-y-6">
-            {/* Hero Greeting Row */}
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-              <div>
-                <div className="text-xs font-medium text-zinc-400">
-                  วันศุกร์ที่ 18 ธันวาคม 2026 · มุมมอง: {currentUser.roleLabel} (ฝ่าย {currentUser.department})
-                </div>
-                <h1 className="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
-                  สวัสดีคุณ {currentUser.name}
-                </h1>
-              </div>
-
-              <div className="flex items-center gap-2 lg:hidden overflow-x-auto pb-1">
-                <SlidingTabs<DemoSection>
-                  darkMode={darkMode}
-                  value={activeSection}
-                  onChange={setActiveSection}
-                  items={navItems.map((n) => ({
-                    id: n.id,
-                    label: n.label,
-                    badge: n.badge,
-                  }))}
-                />
-              </div>
-            </div>
-
             {/* ============================================================
-                SECTION 1: WORKSPACE (21st.dev BENTO GRID)
+                TAB 1: เช็กอิน & ออฟฟิศ (OFFICE)
                ============================================================ */}
-            {activeSection === 'WORKSPACE' && (
+            {activeTab === 'OFFICE' && (
               <div className="space-y-5">
-                {/* 4 Spotlight Quota KPI Bento Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                  {quotaCards.map(({ type, meta, used, remaining, pct }) => (
+                {/* 4 Quota Spotlight Cards */}
+                <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
+                  {quotaCards.map(({ type, meta, used, pending, remaining, pct }) => (
                     <SpotlightCard
                       key={type}
                       darkMode={darkMode}
                       spotlightColor={`${meta.color}22`}
-                      className="p-5"
+                      className="p-4 sm:p-5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <span
@@ -716,83 +1115,80 @@ export default function TwentyFirstDemoPage() {
                           <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
                           {meta.label}
                         </span>
-                        <MiniSparkline points={meta.sparkline} stroke={meta.color} />
+                        <div className="hidden sm:block">
+                          <MiniSparkline points={meta.sparkline} stroke={meta.color} />
+                        </div>
                       </div>
-
-                      <div className="mt-4 flex items-baseline gap-1.5">
+                      <div className="mt-3 flex items-baseline gap-1.5">
                         {meta.quota > 0 ? (
                           <>
                             <NumberTicker
                               value={remaining}
                               decimals={remaining % 1 === 0 ? 0 : 1}
-                              className="text-3xl font-bold tracking-tight"
+                              className="text-2xl sm:text-3xl font-bold"
                             />
-                            <span className="text-xs font-medium text-zinc-400">
-                              / {meta.quota} วันคงเหลือ
-                            </span>
+                            <span className="text-xs text-zinc-400">/ {meta.quota} วันคงเหลือ</span>
                           </>
                         ) : (
                           <>
-                            <NumberTicker
-                              value={used}
-                              decimals={0}
-                              className="text-3xl font-bold tracking-tight"
-                            />
-                            <span className="text-xs font-medium text-zinc-400">
-                              วัน (ไม่จำกัดโควต้า)
-                            </span>
+                            <NumberTicker value={used} className="text-2xl sm:text-3xl font-bold" />
+                            <span className="text-xs text-zinc-400">วัน (ไม่จำกัด)</span>
                           </>
                         )}
                       </div>
-
-                      <div className="mt-3.5 space-y-1.5">
-                        <div
-                          className={`h-1.5 w-full rounded-full overflow-hidden ${
-                            darkMode ? 'bg-zinc-800' : 'bg-zinc-100'
-                          }`}
-                        >
+                      <div className="mt-3 space-y-1">
+                        <div className={`h-1.5 rounded-full overflow-hidden ${darkMode ? 'bg-zinc-800' : 'bg-zinc-100'}`}>
                           <div
-                            className="h-full rounded-full transition-all duration-500"
+                            className="h-full rounded-full"
                             style={{ width: `${pct}%`, backgroundColor: meta.color }}
                           />
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-zinc-400 tabular-nums">
-                          <span>
-                            ใช้ไปแล้ว {used === 0.5 ? '4 ชั่วโมง' : `${used} วัน`}
-                          </span>
-                          <span>{meta.quota > 0 ? `${pct}%` : 'Active'}</span>
+                          <span>ใช้แล้ว {used === 0.5 ? '4 ชั่วโมง' : `${used} วัน`}</span>
+                          {pending > 0 ? (
+                            <span className="text-amber-500 font-semibold">
+                              รออนุมัติ {pending === 0.5 ? '4 ชม.' : `${pending} วัน`}
+                            </span>
+                          ) : (
+                            <span>พร้อมใช้</span>
+                          )}
                         </div>
                       </div>
                     </SpotlightCard>
                   ))}
                 </div>
 
-                {/* Main Bento Row: Check-In Tile (5 cols) + Approval Pipeline & Team Privacy (7 cols) */}
+                {/* Check-in Card + My Active Requests */}
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-                  {/* Interactive Quick Check-In Bento Card */}
                   <SpotlightCard
                     darkMode={darkMode}
-                    spotlightColor="rgba(16, 185, 129, 0.14)"
-                    className="xl:col-span-5 p-5 sm:p-6 flex flex-col justify-between gap-5"
+                    spotlightColor="rgba(16,185,129,0.14)"
+                    className="xl:col-span-5 p-5 sm:p-6 flex flex-col justify-between gap-4"
                   >
                     <div className="space-y-4">
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                            Daily Attendance
+                            ลงเวลาเข้า-ออกงาน (18 ธ.ค. 2026)
                           </div>
-                          <h2 className="text-base font-bold tracking-tight mt-0.5">
-                            ลงเวลาเข้า-ออกงานวันนี้
+                          <h2 className="text-base font-bold mt-0.5">
+                            Check-in / Check-out ประจำวัน
                           </h2>
                         </div>
-                        {checkedInMode ? (
-                          <StatusPulse color="emerald" label={`เข้างาน ${checkInTime}`} />
+                        {myTodayAttendance ? (
+                          <StatusPulse
+                            color={myTodayAttendance.checkOutTime ? 'blue' : 'emerald'}
+                            label={
+                              myTodayAttendance.checkOutTime
+                                ? `ออกงาน ${myTodayAttendance.checkOutTime}`
+                                : `เข้างาน ${myTodayAttendance.checkInTime}`
+                            }
+                          />
                         ) : (
                           <StatusPulse color="amber" label="ยังไม่เช็กอิน" />
                         )}
                       </div>
 
-                      {/* Segmented Location Selector */}
                       <div className="grid grid-cols-3 gap-2">
                         {(
                           [
@@ -800,224 +1196,169 @@ export default function TwentyFirstDemoPage() {
                             { id: 'wfh', label: 'WFH', icon: <Video className="h-4 w-4" /> },
                             { id: 'offsite', label: 'ออกบูธ/ลูกค้า', icon: <MapPin className="h-4 w-4" /> },
                           ] as const
-                        ).map((opt) => {
-                          const active = selectedMode === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setSelectedMode(opt.id)}
-                              className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border p-3 text-xs font-semibold transition-all cursor-pointer ${
-                                active
-                                  ? darkMode
-                                    ? 'bg-blue-500/15 border-blue-500/50 text-blue-300'
-                                    : 'bg-blue-50 border-blue-400 text-blue-700 shadow-xs'
-                                  : darkMode
-                                    ? 'bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                                    : 'bg-zinc-50/70 border-zinc-200/80 text-zinc-600 hover:border-zinc-300'
-                              }`}
-                            >
-                              {opt.icon}
-                              <span>{opt.label}</span>
-                            </button>
-                          );
-                        })}
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setSelectedMode(opt.id)}
+                            className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border p-3 text-xs font-semibold transition cursor-pointer ${
+                              selectedMode === opt.id
+                                ? darkMode
+                                  ? 'bg-blue-500/15 border-blue-500/50 text-blue-300'
+                                  : 'bg-blue-50 border-blue-400 text-blue-700'
+                                : darkMode
+                                  ? 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                                  : 'bg-zinc-50 border-zinc-200 text-zinc-600'
+                            }`}
+                          >
+                            {opt.icon}
+                            <span>{opt.label}</span>
+                          </button>
+                        ))}
                       </div>
 
-                      {/* Conditional Fields */}
+                      {selectedMode === 'office' && (
+                        <input
+                          value={officeNote}
+                          onChange={(e) => setOfficeNote(e.target.value)}
+                          placeholder="หมายเหตุเพิ่มเติม (ถ้ามี)..."
+                          className={`w-full rounded-xl border px-3 py-2 text-xs ${
+                            darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                          }`}
+                        />
+                      )}
+
                       {selectedMode === 'wfh' && (
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           <label className="text-[11px] font-semibold text-zinc-400">
-                            ลิงก์ Google Meet (ส่งเข้าแชททีมอัตโนมัติ)
+                            ลิงก์ Google Meet (บังคับสำหรับ WFH ฉุกเฉิน)
                           </label>
                           <input
                             value={meetLink}
                             onChange={(e) => setMeetLink(e.target.value)}
-                            className={`w-full rounded-xl border px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 ${
-                              darkMode
-                                ? 'bg-zinc-950 border-zinc-800 text-zinc-100'
-                                : 'bg-zinc-50/70 border-zinc-200 text-zinc-900'
+                            className={`w-full rounded-xl border px-3 py-2 text-xs ${
+                              darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
                             }`}
                           />
                         </div>
                       )}
 
                       {selectedMode === 'offsite' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div className="space-y-1">
-                            <label className="text-[11px] font-semibold text-zinc-400">
-                              สถานที่ / งานออกบูธ
-                            </label>
-                            <input
-                              value={offsitePlace}
-                              onChange={(e) => setOffsitePlace(e.target.value)}
-                              className={`w-full rounded-xl border px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 ${
-                                darkMode
-                                  ? 'bg-zinc-950 border-zinc-800 text-zinc-100'
-                                  : 'bg-zinc-50/70 border-zinc-200 text-zinc-900'
-                              }`}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label className="text-[11px] font-semibold text-zinc-400">
-                              คนที่ไปด้วย
-                            </label>
-                            <input
-                              value={offsiteCompanions}
-                              onChange={(e) => setOffsiteCompanions(e.target.value)}
-                              className={`w-full rounded-xl border px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 ${
-                                darkMode
-                                  ? 'bg-zinc-950 border-zinc-800 text-zinc-100'
-                                  : 'bg-zinc-50/70 border-zinc-200 text-zinc-900'
-                              }`}
-                            />
-                          </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            value={offsitePlace}
+                            onChange={(e) => setOffsitePlace(e.target.value)}
+                            placeholder="สถานที่ / บูธ / ลูกค้า"
+                            className={`rounded-xl border px-3 py-2 text-xs ${
+                              darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                            }`}
+                          />
+                          <input
+                            value={offsiteCompanions}
+                            onChange={(e) => setOffsiteCompanions(e.target.value)}
+                            placeholder="คนที่ไปด้วย (เช่น บอส, ปาล์ม)"
+                            className={`rounded-xl border px-3 py-2 text-xs ${
+                              darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                            }`}
+                          />
                         </div>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2.5 pt-2">
-                      {!checkedInMode ? (
-                        <ShimmerButton onClick={handleCheckIn} className="w-full py-2.5">
-                          <LogIn className="h-4 w-4" />
-                          <span>กด Check-in เข้างานตอนนี้</span>
-                        </ShimmerButton>
-                      ) : (
+                    <div className="flex items-center gap-2 pt-1">
+                      <ShimmerButton onClick={handleCheckIn} className="flex-1 py-2.5">
+                        <LogIn className="h-4 w-4" />
+                        <span>{myTodayAttendance ? 'อัปเดต Check-in' : 'กด Check-in เข้างาน'}</span>
+                      </ShimmerButton>
+                      {myTodayAttendance && !myTodayAttendance.checkOutTime && (
                         <button
                           type="button"
                           onClick={handleCheckOut}
-                          className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-semibold transition cursor-pointer ${
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer ${
                             darkMode
-                              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
-                              : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100/80'
+                              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                              : 'border-rose-200 bg-rose-50 text-rose-700'
                           }`}
                         >
                           <LogOut className="h-4 w-4" />
-                          <span>กด Check-out เลิกงาน</span>
+                          <span>Check-out</span>
                         </button>
                       )}
                     </div>
                   </SpotlightCard>
 
-                  {/* Live Approval Timeline Bento Card */}
-                  <SpotlightCard
-                    darkMode={darkMode}
-                    spotlightColor="rgba(59, 130, 246, 0.14)"
-                    className="xl:col-span-7 p-5 sm:p-6 space-y-4"
-                  >
+                  {/* Pipeline Summary */}
+                  <SpotlightCard darkMode={darkMode} className="xl:col-span-7 p-5 sm:p-6 space-y-4">
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                          Live Leave Pipeline
+                          สถานะใบลาล่าสุด ({currentUser.roleLabel})
                         </div>
-                        <h2 className="text-base font-bold tracking-tight mt-0.5">
-                          ติดตามสถานะใบลา &amp; สายการอนุมัติ
+                        <h2 className="text-base font-bold mt-0.5">
+                          ติดตามขั้นตอนการอนุมัติ (ระบุชื่อผู้อนุมัติที่รอ)
                         </h2>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveSection('APPROVALS')}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-blue-500 hover:text-blue-400 cursor-pointer"
+                        onClick={() => setActiveTab('APPROVALS')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-blue-500 cursor-pointer"
                       >
-                        <span>ดูทั้งหมด</span>
+                        <span>ไปหน้าอนุมัติ &amp; ประวัติ</span>
                         <ArrowUpRight className="h-3.5 w-3.5" />
                       </button>
                     </div>
 
-                    <div className="space-y-3">
+                    <div className="space-y-2.5">
                       {visibleLeaves.slice(0, 3).map((lv) => {
                         const meta = DEMO_LEAVE_TYPE_META[lv.leaveType];
-                        const step1Done =
-                          lv.status === 'pending_hr' || lv.status === 'approved';
-                        const step2Done = lv.status === 'approved';
-
                         return (
                           <div
                             key={lv.id}
-                            className={`rounded-xl border p-3.5 space-y-3 transition ${
+                            className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
                               darkMode
-                                ? 'bg-zinc-950/60 border-zinc-800/90'
-                                : 'bg-zinc-50/70 border-zinc-200/75'
+                                ? 'bg-zinc-950/60 border-zinc-800'
+                                : 'bg-zinc-50/70 border-zinc-200/80'
                             }`}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span
-                                  className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
+                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                                     darkMode ? meta.pillDark : meta.pillLight
                                   }`}
                                 >
                                   {meta.label}
                                 </span>
-                                <span className="text-xs sm:text-sm font-bold truncate">
-                                  {lv.userName}
-                                </span>
-                                <span className="text-[11px] text-zinc-400">
-                                  · {lv.dateLabel} ({lv.durationLabel} · {lv.hoursLabel})
+                                <span className="text-xs sm:text-sm font-bold">{lv.userName}</span>
+                                <span className="text-xs text-zinc-400">
+                                  {lv.dateLabel} · {lv.durationLabel} ({lv.hoursLabel})
                                 </span>
                               </div>
-
-                              <span
-                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                                  lv.status === 'approved'
-                                    ? darkMode
-                                      ? 'bg-emerald-500/15 text-emerald-300'
-                                      : 'bg-emerald-50 text-emerald-700'
-                                    : lv.status === 'rejected'
-                                      ? 'bg-rose-500/15 text-rose-400'
-                                      : darkMode
-                                        ? 'bg-amber-500/15 text-amber-300'
-                                        : 'bg-amber-50 text-amber-700'
-                                }`}
-                              >
+                              <div className="text-[11px] text-blue-500 font-medium">
                                 {lv.status === 'approved'
-                                  ? 'อนุมัติสมบูรณ์'
-                                  : lv.status === 'rejected'
-                                    ? 'ไม่อนุมัติ'
-                                    : `รอ: ${lv.waitingFor}`}
-                              </span>
+                                  ? `✓ อนุมัติสมบูรณ์${lv.officeCLevelNotified ? ' · แจ้งอีเมล C-Level ฝ่ายสำนักงานแล้ว' : ''}`
+                                  : `กำลังรอ: ${lv.waitingFor}`}
+                              </div>
                             </div>
-
-                            {/* 3-Node Visual Flow Stepper */}
-                            <div className="grid grid-cols-3 gap-2 text-[11px]">
-                              <div className="flex items-center gap-1.5">
-                                <CheckCircle2
-                                  className={`h-3.5 w-3.5 shrink-0 ${
-                                    step1Done ? 'text-emerald-500' : 'text-amber-500'
-                                  }`}
-                                />
-                                <span className="truncate text-zinc-400">
-                                  1. หัวหน้าฝ่าย {step1Done ? '✓' : '(รอ)'}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <CheckCircle2
-                                  className={`h-3.5 w-3.5 shrink-0 ${
-                                    step2Done
-                                      ? 'text-emerald-500'
-                                      : step1Done
-                                        ? 'text-amber-500'
-                                        : 'text-zinc-500/40'
-                                  }`}
-                                />
-                                <span className="truncate text-zinc-400">
-                                  2. HR ยืนยัน {step2Done ? '✓' : step1Done ? '(รอ)' : ''}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <Mail
-                                  className={`h-3.5 w-3.5 shrink-0 ${
-                                    lv.officeCLevelNotified
-                                      ? 'text-blue-500'
-                                      : 'text-zinc-500/40'
-                                  }`}
-                                />
-                                <span className="truncate text-zinc-400">
-                                  {lv.leaveType === 'wfh'
-                                    ? 'แชททีม'
-                                    : 'แจ้ง C-Level สำนักงาน'}
-                                </span>
-                              </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {lv.attachmentName && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewAttachment(lv.attachmentName!)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-500 hover:underline cursor-pointer"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                  ใบรับรองแพทย์
+                                </button>
+                              )}
+                              {canActOnLeave(lv) && (
+                                <ShimmerButton
+                                  onClick={() => handleApproveLeave(lv.id)}
+                                  className="px-3 py-1.5 text-[11px]"
+                                >
+                                  อนุมัติเลย
+                                </ShimmerButton>
+                              )}
                             </div>
                           </div>
                         );
@@ -1025,73 +1366,256 @@ export default function TwentyFirstDemoPage() {
                     </div>
                   </SpotlightCard>
                 </div>
+
+                {/* HR / Admin ONLY Daily Attendance & On-Leave/Not-Checked-In Board */}
+                {isHrOrAdmin && (
+                  <SpotlightCard darkMode={darkMode} className="p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-base font-bold">
+                            กระดานลงเวลาประจำวันทั้งองค์กร (เฉพาะ HR / Admin)
+                          </h3>
+                          <span className="rounded-full bg-emerald-500/15 text-emerald-500 px-2.5 py-0.5 text-[11px] font-semibold">
+                            Live PDPA Board
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-400">
+                          ซ่อนจากพนักงานทั่วไป หัวหน้าฝ่าย และ C-Level เพื่อความเป็นส่วนตัว
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="date"
+                          value={attendanceDate}
+                          onChange={(e) => setAttendanceDate(e.target.value)}
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                            darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                          }`}
+                        />
+                        <select
+                          value={attendanceDeptFilter}
+                          onChange={(e) => setAttendanceDeptFilter(e.target.value)}
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                            darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                          }`}
+                        >
+                          <option value="ALL">ทุกแผนก</option>
+                          {DEMO_DEPARTMENTS.map((d) => (
+                            <option key={d} value={d}>
+                              ฝ่าย {d}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            showToast(`Export ประวัติเช็กอินวันที่ ${attendanceDate} (CSV Demo) สำเร็จ`)
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                            darkMode
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>Export เช็กอิน (CSV)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      <div className="lg:col-span-8 space-y-2">
+                        <div className="text-xs font-semibold text-zinc-400">
+                          เช็กอินแล้ววันนี้ ({filteredAttendance.length} คน)
+                        </div>
+                        {filteredAttendance.map((a) => (
+                          <div
+                            key={a.id}
+                            className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                              darkMode
+                                ? 'bg-zinc-950/60 border-zinc-800'
+                                : 'bg-zinc-50/70 border-zinc-200/80'
+                            }`}
+                          >
+                            <div>
+                              <span className="font-bold">{a.userName}</span>{' '}
+                              <span className="text-zinc-400">· ฝ่าย {a.department}</span>
+                              {a.note && (
+                                <div className="text-[11px] text-blue-500 mt-0.5">{a.note}</div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 tabular-nums">
+                              <span className="rounded-md bg-blue-500/15 text-blue-500 px-2 py-0.5 font-semibold uppercase text-[10px]">
+                                {a.workLocation}
+                              </span>
+                              <span className="font-semibold">เข้า {a.checkInTime}</span>
+                              {a.checkOutTime && (
+                                <span className="text-zinc-400">ออก {a.checkOutTime}</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="lg:col-span-4 space-y-2">
+                        <div className="text-xs font-semibold text-zinc-400">
+                          ยังไม่เช็กอินวันนี้ ({notCheckedInUsers.length} คน)
+                        </div>
+                        <div className="space-y-1.5">
+                          {notCheckedInUsers.map((u) => (
+                            <div
+                              key={u.id}
+                              className={`rounded-xl border px-3 py-2 text-xs flex items-center justify-between ${
+                                darkMode
+                                  ? 'bg-zinc-950/60 border-zinc-800'
+                                  : 'bg-zinc-50/70 border-zinc-200/80'
+                              }`}
+                            >
+                              <span className="font-semibold">{u.name}</span>
+                              <span className="text-[11px] text-zinc-400">{u.department}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </SpotlightCard>
+                )}
               </div>
             )}
 
             {/* ============================================================
-                SECTION 2: TEAM CALENDAR (DEPARTMENT PRIVACY)
+                TAB 2: ปฏิทินวันลา (CALENDAR)
                ============================================================ */}
-            {activeSection === 'CALENDAR' && (
+            {activeTab === 'CALENDAR' && (
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-                <SpotlightCard
-                  darkMode={darkMode}
-                  className="xl:col-span-8 p-5 space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                <SpotlightCard darkMode={darkMode} className="xl:col-span-8 p-5 space-y-4">
+                  {/* Row 1: Month Nav + Today + Policy + New Leave */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        className={`rounded-lg border p-1.5 cursor-pointer ${
+                        onClick={() => showToast('เปลี่ยนเป็นเดือนก่อนหน้า (Demo แสดง ธ.ค. 2026)')}
+                        className={`rounded-xl border p-2 cursor-pointer ${
                           darkMode ? 'border-zinc-800 hover:bg-zinc-800' : 'border-zinc-200 hover:bg-zinc-50'
                         }`}
                       >
                         <ChevronLeft className="h-4 w-4" />
                       </button>
-                      <h2 className="text-base font-bold px-2">ธันวาคม 2026</h2>
+                      <h2 className="text-base font-bold px-2">ธันวาคม {selectedYear}</h2>
                       <button
                         type="button"
-                        className={`rounded-lg border p-1.5 cursor-pointer ${
+                        onClick={() => showToast('เปลี่ยนเป็นเดือนถัดไป (Demo แสดง ธ.ค. 2026)')}
+                        className={`rounded-xl border p-2 cursor-pointer ${
                           darkMode ? 'border-zinc-800 hover:bg-zinc-800' : 'border-zinc-200 hover:bg-zinc-50'
                         }`}
                       >
                         <ChevronRight className="h-4 w-4" />
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDay(18)}
+                        className={`rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                          darkMode ? 'border-zinc-800 bg-zinc-900' : 'border-zinc-200 bg-zinc-50'
+                        }`}
+                      >
+                        วันนี้
+                      </button>
                     </div>
 
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-                        activeRole === 'hr'
-                          ? darkMode
-                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                          : darkMode
-                            ? 'bg-blue-500/10 border-blue-500/30 text-blue-300'
-                            : 'bg-blue-50 border-blue-200 text-blue-700'
-                      }`}
-                    >
-                      <Lock className="h-3 w-3" />
-                      {activeRole === 'hr'
-                        ? 'มุมมอง HR: แสดงทุกฝ่าย'
-                        : `ความเป็นส่วนตัว: เฉพาะฝ่าย ${currentUser.department}`}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPolicyOpen(true)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                          darkMode ? 'border-zinc-800 text-zinc-300' : 'border-zinc-200 text-zinc-600'
+                        }`}
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                        <span>เงื่อนไข</span>
+                      </button>
+                      <ShimmerButton
+                        onClick={() => {
+                          setLeaveDrawerDay(selectedDay);
+                          setLeaveDrawerOpen(true);
+                        }}
+                      >
+                        <CalendarPlus className="h-3.5 w-3.5" />
+                        <span>+ ยื่นใบลา</span>
+                      </ShimmerButton>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-7 text-center text-xs font-semibold text-zinc-400 pb-1">
+                  {/* Row 2: Dept Filter OR Privacy Badge + Status Filter */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isHrOrCLevelOrAdmin ? (
+                        <select
+                          value={calDeptFilter}
+                          onChange={(e) => setCalDeptFilter(e.target.value)}
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                            darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                          }`}
+                        >
+                          <option value="ALL">ทุกแผนก</option>
+                          {DEMO_DEPARTMENTS.map((d) => (
+                            <option key={d} value={d}>
+                              ฝ่าย {d}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                            darkMode
+                              ? 'bg-blue-500/10 border-blue-500/30 text-blue-300'
+                              : 'bg-blue-50 border-blue-200 text-blue-700'
+                          }`}
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          เฉพาะฝ่าย {currentUser.department}
+                        </span>
+                      )}
+
+                      <div className="inline-flex items-center gap-1.5">
+                        <Filter className="h-3.5 w-3.5 text-zinc-400" />
+                        <select
+                          value={calStatusFilter}
+                          onChange={(e) =>
+                            setCalStatusFilter(e.target.value as 'ACTIVE' | 'APPROVED_ONLY')
+                          }
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                            darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                          }`}
+                        >
+                          <option value="ACTIVE">ทั้งหมดที่ใช้งาน</option>
+                          <option value="APPROVED_ONLY">เฉพาะที่อนุมัติแล้ว</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" /> ป่วย</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" /> กิจ</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" /> พักร้อน</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-600" /> WFH</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> วันหยุด</span>
+                    </div>
+                  </div>
+
+                  {/* Weekday Headers */}
+                  <div className="grid grid-cols-7 text-center text-xs font-semibold text-zinc-400">
                     {WEEKDAYS.map((w, i) => (
-                      <div
-                        key={w}
-                        className={i === 0 ? 'text-rose-500' : i === 6 ? 'text-blue-500' : ''}
-                      >
+                      <div key={w} className={i === 0 ? 'text-rose-500' : i === 6 ? 'text-blue-500' : ''}>
                         {w}
                       </div>
                     ))}
                   </div>
 
+                  {/* Calendar Grid */}
                   <div className="grid grid-cols-7 gap-1.5">
                     {decCells.map((cell, idx) => {
-                      if (!cell.day) {
-                        return <div key={`e-${idx}`} className="h-20 sm:h-24 rounded-xl" />;
-                      }
+                      if (!cell.day) return <div key={`e-${idx}`} className="h-20 sm:h-24" />;
                       const isSelected = cell.day === selectedDay;
                       const isToday = cell.day === 18;
                       return (
@@ -1099,30 +1623,35 @@ export default function TwentyFirstDemoPage() {
                           key={cell.day}
                           type="button"
                           onClick={() => setSelectedDay(cell.day!)}
-                          className={`h-20 sm:h-24 rounded-xl border p-1.5 sm:p-2 text-left flex flex-col justify-between transition-all cursor-pointer ${
+                          className={`h-20 sm:h-24 rounded-xl border p-1.5 sm:p-2 text-left flex flex-col justify-between transition cursor-pointer ${
                             isSelected
                               ? 'border-blue-500 ring-2 ring-blue-500/25 bg-blue-500/10'
-                              : cell.isWeekend
+                              : cell.holiday
                                 ? darkMode
-                                  ? 'border-zinc-800/60 bg-zinc-900/40'
-                                  : 'border-zinc-100 bg-zinc-50/70'
-                                : darkMode
-                                  ? 'border-zinc-800/80 bg-zinc-900/70 hover:border-zinc-700'
-                                  : 'border-zinc-200/70 bg-white hover:border-zinc-300'
+                                  ? 'border-emerald-500/30 bg-emerald-500/10'
+                                  : 'border-emerald-200 bg-emerald-50/40'
+                                : cell.isWeekend
+                                  ? darkMode
+                                    ? 'border-zinc-800/50 bg-zinc-900/40'
+                                    : 'border-zinc-100 bg-zinc-50/70'
+                                  : darkMode
+                                    ? 'border-zinc-800/80 bg-zinc-900/70 hover:border-zinc-700'
+                                    : 'border-zinc-200/70 bg-white hover:border-zinc-300'
                           }`}
                         >
                           <span
                             className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
-                              isToday
-                                ? 'bg-blue-600 text-white'
-                                : cell.isWeekend
-                                  ? 'text-zinc-400'
-                                  : ''
+                              isToday ? 'bg-blue-600 text-white' : cell.isWeekend ? 'text-zinc-400' : ''
                             }`}
                           >
                             {cell.day}
                           </span>
                           <div className="space-y-1 overflow-hidden w-full">
+                            {cell.holiday && (
+                              <div className="truncate rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                                {cell.holiday.name}
+                              </div>
+                            )}
                             {cell.dayLeaves.slice(0, 2).map((lv) => {
                               const meta = DEMO_LEAVE_TYPE_META[lv.leaveType];
                               return (
@@ -1130,9 +1659,9 @@ export default function TwentyFirstDemoPage() {
                                   key={lv.id}
                                   className={`truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
                                     darkMode ? meta.pillDark : meta.pillLight
-                                  }`}
+                                  } ${lv.status !== 'approved' ? 'border-dashed opacity-80' : ''}`}
                                 >
-                                  {lv.userName.split(' ')[0]} · {meta.short}
+                                  {lv.userName.split(' ')[0]} · {lv.totalDays === 0.5 ? '4 ชม.' : meta.short}
                                 </div>
                               );
                             })}
@@ -1148,22 +1677,31 @@ export default function TwentyFirstDemoPage() {
                   <div className="flex items-center justify-between border-b pb-3 border-zinc-200/70 dark:border-zinc-800">
                     <div>
                       <div className="text-[11px] font-semibold text-zinc-400">
-                        รายละเอียดวันที่เลือก
+                        {isHrOrCLevelOrAdmin
+                          ? 'รายละเอียดวันที่เลือก'
+                          : `รายการลางานในฝ่าย ${currentUser.department}`}
                       </div>
                       <h3 className="text-base font-bold mt-0.5">
-                        {selectedDay} ธันวาคม 2026
+                        {selectedDay} ธันวาคม {selectedYear}
                       </h3>
                     </div>
                     <ShimmerButton
                       onClick={() => {
-                        setReqDay(selectedDay);
-                        setDrawerOpen(true);
+                        setLeaveDrawerDay(selectedDay);
+                        setLeaveDrawerOpen(true);
                       }}
                       className="px-3 py-1.5 text-xs"
                     >
-                      + ลาวันนี้
+                      ทำรายการวันนี้
                     </ShimmerButton>
                   </div>
+
+                  {selectedDayHoliday && (
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-500 flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 shrink-0" />
+                      <span>วันหยุดบริษัท: {selectedDayHoliday.name}</span>
+                    </div>
+                  )}
 
                   {selectedDayLeaves.length === 0 ? (
                     <div
@@ -1171,14 +1709,15 @@ export default function TwentyFirstDemoPage() {
                         darkMode ? 'border-zinc-800' : 'border-zinc-200'
                       }`}
                     >
-                      ไม่มีรายการลาใน{activeRole === 'hr' ? 'วันนี้' : `ฝ่าย ${currentUser.department} วันนี้`}
+                      {isHrOrCLevelOrAdmin
+                        ? 'ไม่มีรายการวันลาในวันนี้'
+                        : 'ไม่มีรายการวันลาในฝ่ายของคุณวันนี้'}
                     </div>
                   ) : (
                     <div className="space-y-3">
                       {selectedDayLeaves.map((lv) => {
                         const meta = DEMO_LEAVE_TYPE_META[lv.leaveType];
-                        const redacted =
-                          activeRole === 'employee' && lv.userId !== currentUser.id;
+                        const redacted = activeRole === 'employee' && lv.userId !== currentUser.id;
                         return (
                           <div
                             key={lv.id}
@@ -1192,7 +1731,7 @@ export default function TwentyFirstDemoPage() {
                               <div>
                                 <div className="text-sm font-bold">{lv.userName}</div>
                                 <div className="text-[11px] text-zinc-400">
-                                  ฝ่าย {lv.department} · {lv.durationLabel} ({lv.hoursLabel})
+                                  ฝ่าย {lv.department} · {lv.durationLabel} (รวม {lv.hoursLabel})
                                 </div>
                               </div>
                               <span
@@ -1212,10 +1751,22 @@ export default function TwentyFirstDemoPage() {
                               {redacted ? (
                                 <span className="inline-flex items-center gap-1.5 text-zinc-400 italic">
                                   <EyeOff className="h-3.5 w-3.5" />
-                                  เหตุผลส่วนตัว (ซ่อนตาม PDPA)
+                                  เหตุผลส่วนตัว (ซ่อนข้อมูลตาม PDPA)
                                 </span>
                               ) : (
-                                lv.reason
+                                <>
+                                  <div>{lv.reason}</div>
+                                  {lv.attachmentName && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewAttachment(lv.attachmentName!)}
+                                      className="mt-2 inline-flex items-center gap-1 text-blue-500 hover:underline font-semibold cursor-pointer"
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                      ดูรูปใบรับรองแพทย์ ({lv.attachmentName})
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>
@@ -1228,299 +1779,360 @@ export default function TwentyFirstDemoPage() {
             )}
 
             {/* ============================================================
-                SECTION 3: APPROVALS & LEAVE RETURN
+                TAB 3: อนุมัติ & ประวัติ (APPROVALS)
                ============================================================ */}
-            {activeSection === 'APPROVALS' && (
+            {activeTab === 'APPROVALS' && (
               <SpotlightCard darkMode={darkMode} className="p-5 sm:p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-bold">
-                      คิวอนุมัติ &amp; ประวัติใบลา ({visibleLeaves.length} รายการ)
-                    </h2>
-                    <p className="text-xs text-zinc-400 mt-0.5">
-                      ลองสลับบทบาทด้านบนเป็น &ldquo;หัวหน้าฝ่าย IT&rdquo; หรือ &ldquo;HR / Admin&rdquo; เพื่อทดลองกดอนุมัติแบบ 2 ขั้นตอน
-                    </p>
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <SlidingTabs<ApprovalSubTab>
+                    darkMode={darkMode}
+                    value={approvalSubTab}
+                    onChange={setApprovalSubTab}
+                    items={[
+                      { id: 'ACTION_QUEUE', label: 'คิวรออนุมัติ', badge: pendingActionCount },
+                      { id: 'MY_HISTORY', label: 'ประวัติของฉัน' },
+                      { id: 'ALL_HISTORY', label: 'ประวัติทั้งหมด', badge: visibleLeaves.length },
+                    ]}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        value={approvalSearch}
+                        onChange={(e) => setApprovalSearch(e.target.value)}
+                        placeholder="ค้นหาเลขใบลา/ชื่อ/เหตุผล..."
+                        className={`rounded-xl border pl-8 pr-3 py-1.5 text-xs ${
+                          darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                        }`}
+                      />
+                    </div>
+                    <select
+                      value={approvalStatusFilter}
+                      onChange={(e) => setApprovalStatusFilter(e.target.value)}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                        darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                      }`}
+                    >
+                      <option value="ALL">ทุกสถานะ</option>
+                      <option value="PENDING">รออนุมัติ</option>
+                      <option value="approved">อนุมัติแล้ว</option>
+                      <option value="rejected">ไม่อนุมัติ</option>
+                      <option value="cancelled">ยกเลิกแล้ว</option>
+                    </select>
+                    {isHrOrCLevelOrAdmin && (
+                      <select
+                        value={approvalDeptFilter}
+                        onChange={(e) => setApprovalDeptFilter(e.target.value)}
+                        className={`rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                          darkMode ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                        }`}
+                      >
+                        <option value="ALL">ทุกฝ่าย</option>
+                        {DEMO_DEPARTMENTS.map((d) => (
+                          <option key={d} value={d}>
+                            ฝ่าย {d}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 </div>
 
-                <div className="space-y-3">
-                  {visibleLeaves.map((lv) => {
-                    const meta = DEMO_LEAVE_TYPE_META[lv.leaveType];
-                    const canApprove =
-                      (activeRole === 'manager' && lv.status === 'pending_manager') ||
-                      (activeRole === 'hr' && lv.status === 'pending_hr');
-                    const canRequestReturn =
-                      lv.userId === currentUser.id && lv.status === 'approved';
+                {approvalList.length === 0 ? (
+                  <div
+                    className={`rounded-xl border border-dashed py-12 text-center text-xs text-zinc-400 ${
+                      darkMode ? 'border-zinc-800' : 'border-zinc-200'
+                    }`}
+                  >
+                    ไม่มีรายการใบลาในหมวดหมู่นี้
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {approvalList.map((lv) => {
+                      const meta = DEMO_LEAVE_TYPE_META[lv.leaveType];
+                      const canAct = canActOnLeave(lv);
+                      const isPendingReturn =
+                        lv.returnRequest &&
+                        (lv.returnRequest.status === 'pending_manager' ||
+                          lv.returnRequest.status === 'pending_hr');
+                      const canCancelOwn =
+                        lv.userId === currentUser.id &&
+                        (lv.status === 'pending_manager' ||
+                          lv.status === 'pending_c_level' ||
+                          lv.status === 'pending_hr');
+                      const canAskReturn =
+                        lv.userId === currentUser.id &&
+                        lv.status === 'approved' &&
+                        lv.totalDays > 0 &&
+                        !isPendingReturn &&
+                        lv.returnRequest?.status !== 'approved';
 
-                    return (
-                      <div
-                        key={lv.id}
-                        className={`rounded-xl border p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 transition ${
-                          darkMode
-                            ? 'bg-zinc-950/60 border-zinc-800 hover:border-zinc-700'
-                            : 'bg-zinc-50/70 border-zinc-200/80 hover:border-zinc-300'
-                        }`}
-                      >
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[11px] text-zinc-400">
-                              #{lv.id}
-                            </span>
-                            <span
-                              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                                darkMode ? meta.pillDark : meta.pillLight
-                              }`}
-                            >
-                              {meta.label}
-                            </span>
-                            <span className="text-sm font-bold">{lv.userName}</span>
-                            <span className="text-xs text-zinc-400">
-                              ฝ่าย {lv.department}
-                            </span>
-                          </div>
-                          <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-x-3 gap-y-1">
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="h-3.5 w-3.5 text-blue-500" />
-                              {lv.dateLabel} · {lv.durationLabel} (รวม {lv.hoursLabel})
-                            </span>
-                            <span>เหตุผล: {lv.reason}</span>
-                          </div>
-                          <div className="text-[11px] font-medium text-blue-500">
-                            สถานะปัจจุบัน: {lv.waitingFor}
-                            {lv.officeCLevelNotified
-                              ? ' · ส่งอีเมลแจ้ง C-Level ฝ่ายสำนักงานแล้ว ✓'
-                              : ''}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          {canApprove && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleRejectLeave(lv.id)}
-                                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                                  darkMode
-                                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
-                                    : 'border-rose-200 bg-white text-rose-600 hover:bg-rose-50'
-                                }`}
-                              >
-                                <XCircle className="h-3.5 w-3.5" />
-                                <span>ไม่อนุมัติ</span>
-                              </button>
-                              <ShimmerButton
-                                onClick={() => handleApproveLeave(lv.id)}
-                                className="px-3.5 py-2 text-xs"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                                <span>
-                                  {lv.status === 'pending_manager'
-                                    ? 'อนุมัติขั้นที่ 1'
-                                    : 'อนุมัติขั้นสุดท้าย (HR)'}
+                      return (
+                        <div
+                          key={lv.id}
+                          className={`rounded-xl border p-4 space-y-3 ${
+                            darkMode
+                              ? 'bg-zinc-950/60 border-zinc-800'
+                              : 'bg-zinc-50/70 border-zinc-200/80'
+                          }`}
+                        >
+                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-[11px] text-zinc-400">#{lv.id}</span>
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                    darkMode ? meta.pillDark : meta.pillLight
+                                  }`}
+                                >
+                                  {meta.label}
                                 </span>
-                              </ShimmerButton>
-                            </>
-                          )}
+                                <span className="text-sm font-bold">{lv.userName}</span>
+                                <span className="text-xs text-zinc-400">ฝ่าย {lv.department}</span>
+                              </div>
+                              <div className="text-xs text-zinc-400 flex flex-wrap gap-x-3 gap-y-1">
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="h-3.5 w-3.5 text-blue-500" />
+                                  {lv.dateLabel} · {lv.durationLabel} (รวม {lv.hoursLabel})
+                                </span>
+                                <span>เหตุผล: {lv.reason}</span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                                <span className="font-semibold text-blue-500">
+                                  สถานะ: {lv.waitingFor}
+                                </span>
+                                {lv.officeCLevelNotified && (
+                                  <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold">
+                                    <Mail className="h-3 w-3" />
+                                    แจ้ง C-Level ฝ่ายสำนักงานแล้ว
+                                  </span>
+                                )}
+                                {lv.attachmentName && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewAttachment(lv.attachmentName!)}
+                                    className="inline-flex items-center gap-1 text-blue-500 hover:underline font-semibold cursor-pointer"
+                                  >
+                                    <FileText className="h-3 w-3" />
+                                    ดูรูปใบรับรองแพทย์
+                                  </button>
+                                )}
+                              </div>
+                            </div>
 
-                          {canRequestReturn && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                showToast(
-                                  `ส่งคำขอคืนวันลา #${lv.id} แล้ว — รอหัวหน้าฝ่ายและ HR อนุมัติคืนโควต้า`
-                                )
-                              }
-                              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                            {/* Action Buttons */}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {canCancelOwn && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelOwnLeave(lv.id)}
+                                  className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                                    darkMode
+                                      ? 'border-zinc-700 text-zinc-300 hover:bg-zinc-800'
+                                      : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
+                                  }`}
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                  ยกเลิกใบลา
+                                </button>
+                              )}
+
+                              {canAskReturn && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReturnTargetLeave(lv)}
+                                  className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                                    darkMode
+                                      ? 'border-blue-500/40 bg-blue-500/10 text-blue-300'
+                                      : 'border-blue-200 bg-blue-50 text-blue-700'
+                                  }`}
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  ขอคืนวันลา
+                                </button>
+                              )}
+
+                              {canAct && !isPendingReturn && (
+                                <>
+                                  <input
+                                    value={actionComments[lv.id] || ''}
+                                    onChange={(e) =>
+                                      setActionComments((prev) => ({
+                                        ...prev,
+                                        [lv.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="หมายเหตุ (ถ้ามี)..."
+                                    className={`rounded-xl border px-2.5 py-1.5 text-xs w-36 ${
+                                      darkMode ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200'
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRejectLeave(lv.id)}
+                                    className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                                      darkMode
+                                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                                        : 'border-rose-200 bg-white text-rose-600 hover:bg-rose-50'
+                                    }`}
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                    ไม่อนุมัติ
+                                  </button>
+                                  <ShimmerButton
+                                    onClick={() => handleApproveLeave(lv.id)}
+                                    className="px-3.5 py-2 text-xs"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                    {lv.status === 'pending_hr'
+                                      ? 'อนุมัติขั้นที่ 2 (HR)'
+                                      : 'อนุมัติขั้นที่ 1'}
+                                  </ShimmerButton>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Leave Return Banner & Approval Buttons */}
+                          {lv.returnRequest && (
+                            <div
+                              className={`rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
                                 darkMode
-                                  ? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
-                                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+                                  ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-200'
+                                  : 'bg-indigo-50 border-indigo-200 text-indigo-900'
                               }`}
                             >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>ขอคืนวันลา</span>
-                            </button>
-                          )}
-
-                          {!canApprove && !canRequestReturn && (
-                            <span
-                              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                                lv.status === 'approved'
-                                  ? 'bg-emerald-500/15 text-emerald-500'
-                                  : lv.status === 'rejected'
-                                    ? 'bg-rose-500/15 text-rose-500'
-                                    : 'bg-amber-500/15 text-amber-500'
-                              }`}
-                            >
-                              {lv.status === 'approved'
-                                ? 'อนุมัติแล้ว'
-                                : lv.status === 'rejected'
-                                  ? 'ไม่อนุมัติ'
-                                  : 'รออนุมัติ'}
-                            </span>
+                              <div>
+                                <strong>คำขอคืนวันลา:</strong> คืน{' '}
+                                {lv.returnRequest.returnDays === 0.5
+                                  ? '4 ชั่วโมง'
+                                  : `${lv.returnRequest.returnDays} วัน`}{' '}
+                                · เหตุผล: {lv.returnRequest.reason} · สถานะ:{' '}
+                                <strong>{lv.returnRequest.status}</strong>
+                              </div>
+                              {canAct && isPendingReturn && (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleProcessReturn(lv.id, false)}
+                                    className="rounded-lg border border-rose-400/40 px-2.5 py-1 text-[11px] font-semibold text-rose-500 cursor-pointer"
+                                  >
+                                    ปฏิเสธคืนวันลา
+                                  </button>
+                                  <ShimmerButton
+                                    onClick={() => handleProcessReturn(lv.id, true)}
+                                    className="px-3 py-1 text-[11px]"
+                                  >
+                                    อนุมัติคืนวันลา
+                                  </ShimmerButton>
+                                </div>
+                              )}
+                            </div>
                           )}
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </SpotlightCard>
             )}
 
             {/* ============================================================
-                SECTION 4: EXECUTIVE ANALYTICS & DATE-RANGE EXPORT
+                TAB 4: แดชบอร์ดสถิติ (DASHBOARD — HR/C-Level/Admin)
                ============================================================ */}
-            {activeSection === 'ANALYTICS' && (
-              <div className="space-y-5">
-                <SpotlightCard darkMode={darkMode} className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-base font-bold">
-                        แดชบอร์ดสถิติการลา &amp; Export ตามช่วงวันที่
-                      </h2>
-                      <span className="rounded-full bg-blue-500/15 text-blue-500 px-2.5 py-0.5 text-xs font-semibold">
-                        {rangeLabel}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-400">
-                      มุมมองสำหรับ Admin / C-Level / HR — เลือกช่วงวันเพื่อดูสถิติและ Export CSV
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SlidingTabs<RangePreset>
-                      darkMode={darkMode}
-                      value={rangePreset}
-                      onChange={setRangePreset}
-                      items={[
-                        { id: 'this_month', label: 'เดือนนี้' },
-                        { id: 'this_quarter', label: 'ไตรมาสนี้' },
-                        { id: 'full_year', label: 'ทั้งปี 2026' },
-                      ]}
-                    />
-                    <ShimmerButton
-                      onClick={() =>
-                        showToast(`ดาวน์โหลดรายงาน CSV ช่วง ${rangeLabel} เรียบร้อย (Demo)`)
-                      }
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Export CSV</span>
-                    </ShimmerButton>
-                  </div>
-                </SpotlightCard>
-
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-                  {/* Stacked Bar Chart */}
-                  <SpotlightCard darkMode={darkMode} className="xl:col-span-7 p-5 sm:p-6 space-y-5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="text-sm font-bold">แนวโน้มวันลารายเดือน</h3>
-                        <p className="text-xs text-zinc-400">
-                          แยกตามประเภท ลาป่วย / ลากิจ / พักร้อน / WFH
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3 text-[11px] text-zinc-400">
-                        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" /> ป่วย</span>
-                        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" /> กิจ</span>
-                        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" /> พักร้อน</span>
-                        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-600" /> WFH</span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-6 gap-3 items-end h-52 pt-4 border-b border-zinc-200/70 dark:border-zinc-800 pb-2">
-                      {DEMO_MONTHLY_CHART.map((m) => {
-                        const total = Number(
-                          ((m.sick + m.personal + m.vacation + m.wfh) * (rangeFactor / 2)).toFixed(1)
-                        );
-                        const hPct = Math.min(100, Math.max(16, (total / 48) * 100));
-                        return (
-                          <div key={m.month} className="flex flex-col items-center justify-end h-full gap-1.5">
-                            <span className="text-[11px] font-semibold text-zinc-400 tabular-nums">
-                              {total}
-                            </span>
-                            <div
-                              className={`w-full max-w-[36px] h-36 rounded-lg flex flex-col justify-end overflow-hidden ${
-                                darkMode ? 'bg-zinc-800/70' : 'bg-zinc-100'
-                              }`}
-                            >
-                              <div
-                                style={{ height: `${hPct}%` }}
-                                className="w-full flex flex-col justify-end rounded-lg overflow-hidden transition-all duration-500"
-                              >
-                                <div style={{ flexGrow: m.sick }} className="bg-rose-500" />
-                                <div style={{ flexGrow: m.personal }} className="bg-amber-500" />
-                                <div style={{ flexGrow: m.vacation }} className="bg-sky-500" />
-                                <div style={{ flexGrow: m.wfh }} className="bg-blue-600" />
-                              </div>
-                            </div>
-                            <span className="text-xs font-medium text-zinc-400">
-                              {m.month}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </SpotlightCard>
-
-                  {/* Department Breakdown */}
-                  <SpotlightCard darkMode={darkMode} className="xl:col-span-5 p-5 sm:p-6 space-y-4">
-                    <div>
-                      <h3 className="text-sm font-bold">สรุปวันลาแยกตามฝ่าย</h3>
-                      <p className="text-xs text-zinc-400">
-                        ครอบคลุมทั้ง 5 ฝ่ายหลักขององค์กร
-                      </p>
-                    </div>
-                    <div className="space-y-3.5">
-                      {DEMO_DEPT_SUMMARY.map((d) => {
-                        const total = Number(
-                          ((d.sick + d.personal + d.vacation) * (rangeFactor / 2)).toFixed(1)
-                        );
-                        const pct = Math.min(100, Math.max(14, (total / 34) * 100));
-                        return (
-                          <div key={d.dept} className="space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold flex items-center gap-1.5">
-                                <Briefcase className="h-3.5 w-3.5 text-zinc-400" />
-                                {d.dept}
-                                <span className="text-zinc-400 font-normal">
-                                  ({d.headcount} คน)
-                                </span>
-                              </span>
-                              <span className="font-bold text-blue-500 tabular-nums">
-                                {total} วัน
-                              </span>
-                            </div>
-                            <div
-                              className={`h-2 rounded-full overflow-hidden ${
-                                darkMode ? 'bg-zinc-800' : 'bg-zinc-100'
-                              }`}
-                            >
-                              <div
-                                style={{ width: `${pct}%` }}
-                                className="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 transition-all duration-500"
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </SpotlightCard>
-                </div>
-              </div>
+            {activeTab === 'DASHBOARD' && isHrOrCLevelOrAdmin && (
+              <DemoAnalyticsTab
+                darkMode={darkMode}
+                year={selectedYear}
+                leaves={leaves}
+                employees={employees}
+                onNavigateToApprovals={() => setActiveTab('APPROVALS')}
+                onToast={showToast}
+              />
             )}
 
-            {/* Footer Note */}
-            <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+            {/* ============================================================
+                TAB 5: จัดการพนักงาน & วันหยุด (MANAGEMENT — HR/C-Level/Admin)
+               ============================================================ */}
+            {activeTab === 'MANAGEMENT' && isHrOrCLevelOrAdmin && (
+              <DemoManagementTab
+                darkMode={darkMode}
+                activeRole={activeRole}
+                employees={employees}
+                holidays={holidays}
+                onOpenAddEmployee={() => {
+                  setEditingEmployee(null);
+                  setEmployeeModalOpen(true);
+                }}
+                onOpenEditEmployee={(emp) => {
+                  setEditingEmployee(emp);
+                  setEmployeeModalOpen(true);
+                }}
+                onDeleteEmployee={(id) => {
+                  setEmployees((prev) => prev.filter((e) => e.id !== id));
+                  showToast(`ลบพนักงานรหัส ${id} แล้ว (Demo)`);
+                }}
+                onOpenAddHoliday={() => setHolidayModalOpen(true)}
+                onDeleteHoliday={(id) => {
+                  setHolidays((prev) => prev.filter((h) => h.id !== id));
+                  showToast('ลบวันหยุดบริษัทเรียบร้อยแล้ว (Demo)');
+                }}
+                onOpenSystemSettings={() => setSystemSettingsOpen(true)}
+              />
+            )}
+
+            {/* Footer matching production */}
+            <footer
+              className={`pt-4 pb-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400 ${
+                darkMode ? 'border-zinc-800/80' : 'border-zinc-200/70'
+              }`}
+            >
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                Isolated Demo Route (/demo) — ใช้สไตล์และ Component Patterns จาก 21st.dev (SpotlightCard, Bento Grid, Collapsible Sidebar, ShimmerButton, SlidingTabs, CommandPalette ⌘K)
+                ระบบวันนี้ลา by DBC · 21st.dev Full-Parity Redesign Mockup (/demo)
               </span>
-              <span className="inline-flex items-center gap-1">
-                <UserCheck className="h-3.5 w-3.5" /> ไม่เชื่อมฐานข้อมูลจริง
-              </span>
-            </div>
+              <div className="flex items-center gap-3">
+                <Link href="/privacy" className="hover:text-blue-500">
+                  นโยบายความเป็นส่วนตัว
+                </Link>
+                <span>•</span>
+                <Link href="/terms" className="hover:text-blue-500">
+                  ข้อกำหนดการใช้งาน
+                </Link>
+              </div>
+            </footer>
           </main>
         </div>
       </div>
+
+      {/* Mobile Bottom Navigation Bar (matching main app 4/5-col layout!) */}
+      <nav
+        className={`lg:hidden fixed bottom-0 inset-x-0 z-40 border-t backdrop-blur-xl px-2 py-1.5 grid ${
+          isHrOrCLevelOrAdmin ? 'grid-cols-5' : 'grid-cols-3'
+        } gap-1 ${
+          darkMode
+            ? 'bg-zinc-950/90 border-zinc-800'
+            : 'bg-white/90 border-zinc-200/80'
+        }`}
+      >
+        {navItems.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold cursor-pointer ${
+                active ? 'text-blue-500 bg-blue-500/10' : 'text-zinc-400'
+              }`}
+            >
+              {item.icon}
+              <span className="truncate">{item.short}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
@@ -1536,11 +2148,11 @@ export default function TwentyFirstDemoPage() {
           >
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-sm">วัน-นี้-ลา v2 Demo</span>
+                <span className="font-bold text-sm">วัน-นี้-ลา Demo</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="p-1.5 rounded-lg text-zinc-400 cursor-pointer"
+                  className="p-1.5 text-zinc-400 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1551,19 +2163,28 @@ export default function TwentyFirstDemoPage() {
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setActiveSection(item.id);
+                      setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
                     className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold cursor-pointer ${
-                      activeSection === item.id
-                        ? 'bg-blue-500/15 text-blue-500'
-                        : 'text-zinc-500'
+                      activeTab === item.id ? 'bg-blue-500/15 text-blue-500' : 'text-zinc-500'
                     }`}
                   >
                     {item.icon}
                     <span>{item.label}</span>
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPolicyOpen(true);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-zinc-500 cursor-pointer"
+                >
+                  <BookOpen className="h-4 w-4" />
+                  <span>เงื่อนไขการลา</span>
+                </button>
               </div>
             </div>
             <Link
@@ -1576,188 +2197,67 @@ export default function TwentyFirstDemoPage() {
         </div>
       )}
 
-      {/* Slide-Over New Leave Request Drawer */}
-      {drawerOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex justify-end"
-          onClick={() => setDrawerOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md h-full border-l p-6 flex flex-col justify-between overflow-y-auto shadow-2xl ${
-              darkMode
-                ? 'bg-zinc-950 border-zinc-800 text-zinc-100'
-                : 'bg-white border-zinc-200 text-zinc-900'
-            }`}
-          >
-            <form onSubmit={handleSubmitNewLeave} className="space-y-5">
-              <div className="flex items-center justify-between border-b pb-4 border-zinc-200/70 dark:border-zinc-800">
-                <div>
-                  <h2 className="text-base font-bold">ยื่นคำขอลางาน (Demo)</h2>
-                  <p className="text-xs text-zinc-400">
-                    จำลองการยื่นใบลาแบบไม่บันทึกเข้า Google Sheet จริง
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+      {/* All Interactive Modals & Drawers */}
+      <DemoLeaveRequestDrawer
+        open={leaveDrawerOpen}
+        darkMode={darkMode}
+        initialDay={leaveDrawerDay}
+        onClose={() => setLeaveDrawerOpen(false)}
+        onOpenPolicy={() => setPolicyOpen(true)}
+        onSubmit={handleSubmitNewLeave}
+      />
 
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-zinc-400">
-                  ประเภทการลา
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(['sick', 'personal', 'vacation', 'wfh'] as DemoLeaveType[]).map((t) => {
-                    const meta = DEMO_LEAVE_TYPE_META[t];
-                    const active = reqType === t;
-                    return (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => {
-                          setReqType(t);
-                          if (t !== 'personal' && reqDuration === 'hourly') {
-                            setReqDuration('full');
-                          }
-                        }}
-                        className={`rounded-xl border px-3 py-2.5 text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
-                          active
-                            ? 'border-blue-500 bg-blue-500/10 text-blue-500'
-                            : darkMode
-                              ? 'border-zinc-800 bg-zinc-900 text-zinc-300'
-                              : 'border-zinc-200 bg-zinc-50/70 text-zinc-700'
-                        }`}
-                      >
-                        <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
-                        <span>{meta.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+      <DemoPolicyModal
+        open={policyOpen}
+        darkMode={darkMode}
+        onClose={() => setPolicyOpen(false)}
+      />
 
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-zinc-400">
-                  รูปแบบช่วงเวลา
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'full', label: 'เต็มวัน' },
-                      { id: 'half_morning', label: 'ครึ่งวันเช้า' },
-                      { id: 'half_afternoon', label: 'ครึ่งวันบ่าย' },
-                    ] as const
-                  ).map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => setReqDuration(d.id)}
-                      className={`rounded-xl border py-2 text-xs font-semibold cursor-pointer transition ${
-                        reqDuration === d.id
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-500'
-                          : darkMode
-                            ? 'border-zinc-800 bg-zinc-900 text-zinc-400'
-                            : 'border-zinc-200 bg-zinc-50 text-zinc-600'
-                      }`}
-                    >
-                      {d.label}
-                    </button>
-                  ))}
-                </div>
-                {reqType === 'personal' && (
-                  <button
-                    type="button"
-                    onClick={() => setReqDuration('hourly')}
-                    className={`w-full rounded-xl border py-2 text-xs font-semibold cursor-pointer transition ${
-                      reqDuration === 'hourly'
-                        ? 'border-amber-500 bg-amber-500/10 text-amber-500'
-                        : darkMode
-                          ? 'border-zinc-800 bg-zinc-900 text-zinc-400'
-                          : 'border-zinc-200 bg-zinc-50 text-zinc-600'
-                    }`}
-                  >
-                    ลารายชั่วโมง (1–7 ชม.)
-                  </button>
-                )}
-              </div>
+      <DemoLeaveReturnModal
+        leave={returnTargetLeave}
+        darkMode={darkMode}
+        onClose={() => setReturnTargetLeave(null)}
+        onConfirm={handleRequestReturn}
+      />
 
-              {reqDuration === 'hourly' && (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-400">
-                    จำนวนชั่วโมง: <strong className="text-blue-500">{reqHours} ชั่วโมง</strong>
-                  </label>
-                  <input
-                    type="range"
-                    min={1}
-                    max={7}
-                    value={reqHours}
-                    onChange={(e) => setReqHours(Number(e.target.value))}
-                    className="w-full accent-blue-500"
-                  />
-                </div>
-              )}
+      <DemoEmployeeModal
+        open={employeeModalOpen}
+        editing={editingEmployee}
+        darkMode={darkMode}
+        onClose={() => setEmployeeModalOpen(false)}
+        onSave={(emp) => {
+          setEmployees((prev) => {
+            const exists = prev.some((x) => x.id === emp.id);
+            return exists ? prev.map((x) => (x.id === emp.id ? emp : x)) : [emp, ...prev];
+          });
+          showToast(`บันทึกข้อมูลพนักงาน ${emp.name} เรียบร้อยแล้ว (Demo)`);
+        }}
+      />
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-zinc-400">
-                  วันที่ลา (ธันวาคม 2026)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={reqDay}
-                  onChange={(e) => setReqDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
-                  className={`w-full rounded-xl border px-3 py-2 text-sm tabular-nums ${
-                    darkMode
-                      ? 'bg-zinc-900 border-zinc-800 text-zinc-100'
-                      : 'bg-zinc-50 border-zinc-200 text-zinc-900'
-                  }`}
-                />
-              </div>
+      <DemoHolidayModal
+        open={holidayModalOpen}
+        darkMode={darkMode}
+        onClose={() => setHolidayModalOpen(false)}
+        onSave={(date, name) => {
+          const day = date.startsWith('2026-12-') ? Number(date.slice(8, 10)) : undefined;
+          setHolidays((prev) => [{ id: `HOL-${Date.now()}`, date, dayOfMonth: day, name }, ...prev]);
+          showToast(`เพิ่มวันหยุด "${name}" (${date}) เรียบร้อยแล้ว (Demo)`);
+        }}
+      />
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-zinc-400">
-                  เหตุผลการลา
-                </label>
-                <textarea
-                  rows={3}
-                  value={reqReason}
-                  onChange={(e) => setReqReason(e.target.value)}
-                  placeholder="ระบุเหตุผลสั้นๆ..."
-                  className={`w-full rounded-xl border px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 ${
-                    darkMode
-                      ? 'bg-zinc-900 border-zinc-800 text-zinc-100'
-                      : 'bg-zinc-50 border-zinc-200 text-zinc-900'
-                  }`}
-                />
-              </div>
+      <DemoAttachmentModal
+        fileName={previewAttachment}
+        darkMode={darkMode}
+        onClose={() => setPreviewAttachment(null)}
+      />
 
-              <div className="pt-2 flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className={`flex-1 rounded-xl border py-2.5 text-xs font-semibold cursor-pointer ${
-                    darkMode ? 'border-zinc-800 text-zinc-300' : 'border-zinc-200 text-zinc-600'
-                  }`}
-                >
-                  ยกเลิก
-                </button>
-                <ShimmerButton type="submit" className="flex-1 py-2.5">
-                  <Check className="h-4 w-4" />
-                  <span>ส่งใบลา (Demo)</span>
-                </ShimmerButton>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <DemoSystemSettingsModal
+        open={systemSettingsOpen}
+        darkMode={darkMode}
+        onClose={() => setSystemSettingsOpen(false)}
+        onSave={() => showToast('ตรวจสอบการเชื่อมต่อ Google Sheets / SMTP / Chat ผ่านครบทั้งหมด (Demo)')}
+      />
 
-      {/* Command Palette (Ctrl+K / Cmd+K) */}
       <CommandPalette
         open={commandOpen}
         onClose={() => setCommandOpen(false)}
@@ -1765,9 +2265,9 @@ export default function TwentyFirstDemoPage() {
         darkMode={darkMode}
       />
 
-      {/* Floating Toast Notification */}
+      {/* Floating Toast */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-2xl border border-emerald-500/30 bg-zinc-950/95 px-4 py-3 text-xs font-medium text-white shadow-2xl backdrop-blur-md flex items-center gap-2.5">
+        <div className="fixed bottom-16 lg:bottom-5 right-5 z-50 max-w-sm rounded-2xl border border-emerald-500/30 bg-zinc-950/95 px-4 py-3 text-xs font-medium text-white shadow-2xl backdrop-blur-md flex items-center gap-2.5">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           <span>{toast}</span>
         </div>
